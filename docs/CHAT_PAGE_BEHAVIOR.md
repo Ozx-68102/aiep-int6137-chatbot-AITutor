@@ -43,6 +43,18 @@
 - **图片出现时的高度变化**：图片加载完那一帧走与打字机周期同一个回调——贴底就继续跟随，用户上滚就保持阅读位置（见「已知限制」）。
 - **不动的部分**：消息照旧整条存进 `message` 表、接口照旧返回原文，没有图片表、没有媒体代理、没有改数据结构；也不需要改——图片内容本来就随正文保存。
 
+### 回答里的 ECharts 图表
+
+上游有时用 ` ```echarts ` 围栏给一份 ECharts 配置（JSON），例如「长方形面积」那类带步骤点选和播放的分步动画。显示时机和内嵌图片一致，内嵌 SVG 那套没有改动（[chart-config.ts](../src/components/chat/chart-config.ts)、[chart-marks.ts](../src/components/chat/chart-marks.ts)、[EChartView.tsx](../src/components/chat/EChartView.tsx)、[message-body.ts](../src/components/chat/message-body.ts)）：
+
+- **先拆，再播**：Markdown 解析器找出语言名为 `echarts` 的围栏代码块，整段（含两行围栏符）换成独占一段的占位标记，JSON 不进播放文本。缩进代码块和别的语言的围栏不会被当成图表。打字机只播放正常文字，文字全部放完，图表才在原位出现。历史消息、刷新恢复、开了减弱动态效果的直接显示图表。
+- **配置按不可信内容处理**：必须是合法 JSON，不超过 64KB、12 层嵌套、2 万个节点。`formatter`、`rich`、`graphic`、`toolbox` 等会被当模板或 HTML 处理的字段，以及 `image://`、`path://` 开头的字符串，出现任何一个整份配置都不用（不做悄悄删除，免得画出来和上游的本意不一样）。图表类型只认 `scatter`、`bar`、`line`、`pie`。
+- **按需加载**：`echarts` 通过动态 import 成为独立的 chunk（约 590KB，压缩后约 200KB），第一张图表要画时才下载，没有图表的回答不会下载它。只注册上面四种图表和 `grid`、`timeline`、`title`、`tooltip`、`legend`、`aria` 几个组件，用 SVG 渲染器。
+- **失败时的样子**：校验没通过、echarts 没能加载、初始化或设置配置时抛错，都只显示一行灰字「图表没能显示」（三语），不显示配置。
+- **排查输出**：原因输出到浏览器控制台，前缀 `[frontend]`，同一条消息的同一个原因只输出一次。开关是 [chart-debug.ts](../src/components/chat/chart-debug.ts) 里的常量 `CHART_DEBUG`，构建时写死在 `dist` 里，浏览器里改不了：为真用 `console.error`，为假用 `console.warn`。输出里只有原因和大小，没有配置原文。代码里留了 TODO：前端没有往 `logs/` 写文件的通道，要写服务端日志得新增后端接口，暂时不做。
+- **读屏与复制**：读屏描述取配置里 `aria.label.description`，没有就用「图表」。播放中读屏拿到的全文是去掉标记的播放文本，不含 JSON。复制按钮照旧复制原始 Markdown。
+- **窗口变化**：图表容器宽度跟气泡走（最宽 28rem，4:3），气泡变宽变窄时用 `ResizeObserver` 重新缩放；画完那一帧走和图片同一个回调，贴底就继续跟随。
+
 ## 新会话欢迎语
 
 空会话里合成的「第 0 轮」assistant 气泡（2026-11-06 维护者决定）：

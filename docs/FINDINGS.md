@@ -298,3 +298,18 @@ server 的依赖是 `httpx2`（2.16.0），环境里没有 `httpx` 包。这个�
 - **Base64 地址会被打字机当正文切出来**。地址有一千多字符，打字机按字符切片时语法还没闭合，屏幕上显示的是 `data:image/svg+xml;base64,…` 原文，等收尾的 `)` 到了才变成图片。修法是先拆再切：整条消息交给 Markdown 解析器找出图片节点，把地址换成占位标记，打字机只切剩下的部分。
 - **识别内嵌图不能靠正则**。代码块里写 `![…](…)` 是示例文字，正则分不清；解析器的语法树分得清。位置用节点上的字节偏移量回填原文，除图片以外的内容一个字都不动。
 - **生产环境的 CSP 管不到这一层**。仓库里 CSP 由 nginx 发（[server/src/server/security/headers.py](../server/src/server/security/headers.py) 只发三条应用层能确定的头），本地代码看不出生产是否放行 `data:` 图片。部署侧要确认 `img-src` 包含 `data:`，否则图片会被浏览器拦掉、页面只剩说明文字。
+
+## 2026-11-28 上游开始返回 ECharts 配置，围栏里是一份分步动画
+
+生产库里出现了一条助手回答（会话里问「长方形长 6 cm，宽 4cm，面积是多少？我不会算面积，能给我图片演示吗？」），正文里有 ` ```echarts ` 围栏，围栏内是 2.4KB 的 ECharts 配置：`baseOption` 加 `timeline`，3 步 `options`，用 `scatter` 散点拼出 6×4 的方格。此前页面只认内嵌 SVG，这条配置被当成普通代码块显示，同学看到的是一段 JSON。上游换过新版本和新密钥，这一类回答大概率是新版本里按题型选择输出 SVG 还是 ECharts，具体规则没有向上游确认。
+
+实测出来的几点：
+
+- **服务端渲染能验证出图，但不能验证页面**。用 `echarts` 的 `renderToSVGString`（`ssr: true`）加同一组注册模块，真实配置第 3 步画出 24 个符号，6 蓝 18 橙，6 列 4 行，没有任何警告，说明 `grid`、`timeline`、`aria` 加 `scatter` 够用。页面里的挂载、打字机播完后出图、窗口缩放需要真实浏览器看。
+- **服务端渲染的进程不会自己退出**。脚本输出完结果后挂着不动，显式 `process.exit` 才结束，别误以为是渲染卡住。关掉 `animation` 后更干净。
+- **手工构造的 hast 节点属性名保持原样**。自己写 rehype 插件、塞进 `data-chart-index`，组件里读到的键就是 `data-chart-index`；只有经过 HTML 解析的节点才会被规范成 `dataChartIndex`。按直觉读驼峰名会读到 `undefined`，图表整个不出来。
+- **`JSON.parse` 的报错会带出原文片段**。形如 `Unexpected token ',', ..."seOption":,:{"animat"... is not valid JSON`，里面是出错位置附近的配置内容。输出到控制台前不能原样放进原因里，现在只写「配置不是合法的 JSON」。
+- **react-markdown 的组件表只认标准标签名**。给自定义标签 `chat-chart` 挂组件，类型检查通不过；改用带 `data-chart-index` 的 `div`，在 `div` 组件里认。
+- **`use` 这个名字会被钩子规则误判**。ECharts 的模块注册函数就叫 `use`，在文件顶层调用会被 `react-hooks/rules-of-hooks` 报错，导入时改别名即可。
+- **macOS 沙箱里 Chrome 起不来**。无头 Chrome 要往 `~/Library/Application Support/Google/Chrome/Crashpad` 写文件，被文件策略拒绝后崩溃。浏览器侧的验证只能由维护者在自己的终端做。
+

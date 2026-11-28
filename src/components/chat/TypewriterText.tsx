@@ -46,6 +46,9 @@ function tickCount(length: number): number {
  * 说明文字是灰色，跟着正文一起打出来；图片本身等全部文字放完才出现。拆分只做一次
  * （useMemo），不随每个播放周期重算。
  *
+ * ```echarts 围栏（ECharts 图表）同理：围栏整段换成占位标记，JSON 不进播放文本，
+ * 文字放完以后才在原位画图。
+ *
  * present 被父层撤下（用户点停止、轮次以断流/中止收场）时立刻全部显示——撤销
  * 直接从 props 派生，不走状态翻转；历史消息、刷新恢复、断线补回的回答根本
  * 不会进 presentIds，天然全部显示。
@@ -60,6 +63,8 @@ export function TypewriterText({
   copiedLabel,
   imageLabel,
   imageUnavailableLabel,
+  chartLabel,
+  chartUnavailableLabel,
 }: {
   /** 消息 id：「每条消息只播放一次」的判定依据。 */
   id: string;
@@ -77,6 +82,10 @@ export function TypewriterText({
   imageLabel: string;
   /** 图片没通过校验时的提示（i18n imageUnavailable）。 */
   imageUnavailableLabel: string;
+  /** 配置里没有读屏描述时图表的替代文字（i18n chart）。 */
+  chartLabel: string;
+  /** 图表没通过校验或没画出来时的提示（i18n chartUnavailable）。 */
+  chartUnavailableLabel: string;
 }) {
   // 整条回答只拆一次：图片从这里起就不在播放文本里了（地址不进切片范围）。
   // text 变长（上游分块、极罕见）时重算，拆出来的图片跟着更新。
@@ -181,6 +190,11 @@ export function TypewriterText({
         imageLabel={imageLabel}
         imageUnavailableLabel={imageUnavailableLabel}
         onImageLoad={handleImageLoad}
+        charts={body.charts}
+        showCharts
+        chartLabel={chartLabel}
+        chartUnavailableLabel={chartUnavailableLabel}
+        onChartReady={handleImageLoad}
       />
     );
   }
@@ -199,6 +213,11 @@ export function TypewriterText({
           imageLabel={imageLabel}
           imageUnavailableLabel={imageUnavailableLabel}
           onImageLoad={handleImageLoad}
+          charts={body.charts}
+          showCharts={false}
+          chartLabel={chartLabel}
+          chartUnavailableLabel={chartUnavailableLabel}
+          onChartReady={handleImageLoad}
         />
       </div>
       {/* 读屏一次拿到全文，不逐字播报；播放结束后本节点撤掉，

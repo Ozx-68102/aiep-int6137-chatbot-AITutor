@@ -262,6 +262,8 @@ export function ChatMain({
                             copiedLabel={text.copied}
                             imageLabel={text.image}
                             imageUnavailableLabel={text.imageUnavailable}
+                            chartLabel={text.chart}
+                            chartUnavailableLabel={text.chartUnavailable}
                           />
                         </div>
                       </BubbleBoundary>

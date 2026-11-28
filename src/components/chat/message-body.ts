@@ -1,9 +1,11 @@
 /**
- * 收到一条完整的助手回答之后，先把它拆成两样东西：
+ * 收到一条完整的助手回答之后，先把它拆成三样东西：
  *
  * - **播放文本**：交给打字机逐字播放的内容。图片地址整段换成了占位标记，说明文字
  *   留在原位（所以说明会跟着正文一起打出来）。
  * - **图片列表**：校验好的图片，播放结束后由标记变回图片。
+ * - **图表列表**：```echarts 围栏里的 ECharts 配置，处理方式和图片一样：围栏整段换成
+ *   占位标记，播放结束后才画图（标记和改写在 chart-marks.ts，校验在 chart-config.ts）。
  *
  * 上游是整块返回的（见 docs/CHAT_STREAM_PROTOCOL.md「上游整块返回答案」），所以这里
  * 只按「一整条完整消息」处理，不为「地址收到一半」留分支。
@@ -18,6 +20,10 @@ import remarkMath from 'remark-math';
 import remarkParse from 'remark-parse';
 import {unified} from 'unified';
 
+import {parseChartConfig} from './chart-config.ts';
+import {reportChartIssue} from './chart-debug.ts';
+import type {MessageChart} from './chart-marks.ts';
+import {chartMark} from './chart-marks.ts';
 import type {MessageImage} from './image-marks.ts';
 import {CAPTION_CLOSE, captionMark, imageMark, stripMarkCharacters} from './image-marks.ts';
 import {readImageSource} from './image-source.ts';
@@ -29,6 +35,8 @@ type MdNode = {
   children?: MdNode[];
   alt?: string | null;
   url?: string;
+  lang?: string | null;
+  value?: string;
 };
 
 /** 一条消息拆出来的结果。 */
@@ -37,15 +45,20 @@ export type MessageBody = {
   playText: string;
   /** 按标记里的编号排列的图片。 */
   images: MessageImage[];
-  /** 有没有图片（没有的话播放文本与原文一字不差，打字机走原来的路）。 */
+  /** 按标记里的编号排列的 ECharts 图表（```echarts 围栏）。 */
+  charts: MessageChart[];
+  /** 有没有图片或图表（都没有的话播放文本与原文一字不差，打字机走原来的路）。 */
   hasImages: boolean;
 };
 
 const processor = unified().use(remarkParse).use(remarkGfm).use(remarkMath);
 
-/** 把一棵树里所有 image 节点按出现顺序收集起来。 */
+/**
+ * 把一棵树里所有 image 节点和 echarts 围栏按出现顺序收集起来。
+ * 围栏只认顶层写了语言名 echarts 的围栏代码块；缩进代码块没有语言名，不会被认成图表。
+ */
 function collectImages(node: MdNode, found: MdNode[]): void {
-  if (node.type === 'image') {
+  if (node.type === 'image' || (node.type === 'code' && node.lang === 'echarts')) {
     found.push(node);
   }
   if (node.children !== undefined) {
@@ -68,10 +81,11 @@ export function splitMessageBody(text: string): MessageBody {
   const found: MdNode[] = [];
   collectImages(tree, found);
   if (found.length === 0) {
-    return {playText: text, images: [], hasImages: false};
+    return {playText: text, images: [], charts: [], hasImages: false};
   }
 
   const images: MessageImage[] = [];
+  const charts: MessageChart[] = [];
   let playText = '';
   let cursor = 0;
   for (const node of found) {
@@ -80,11 +94,19 @@ export function splitMessageBody(text: string): MessageBody {
     if (start === undefined || end === undefined) {
       continue;
     }
+    playText += text.slice(cursor, start);
+    if (node.type === 'code') {
+      // 围栏整段（含两行围栏符）换成独占一段的占位标记，JSON 不进播放文本。
+      const index = charts.length;
+      charts.push(readChart(node.value ?? '', start, end));
+      playText += `\n\n${chartMark(index)}\n\n`;
+      cursor = end;
+      continue;
+    }
     const index = images.length;
     const caption = (node.alt ?? '').trim();
     const source = readImageSource(node.url ?? '');
     images.push({caption, ...source});
-    playText += text.slice(cursor, start);
     playText += imageMark(index);
     if (caption !== '') {
       playText += `${captionMark(index)}${caption}${CAPTION_CLOSE}`;
@@ -93,7 +115,39 @@ export function splitMessageBody(text: string): MessageBody {
     cursor = end;
   }
   playText += text.slice(cursor);
-  return {playText, images, hasImages: true};
+  return {playText, images, charts, hasImages: true};
+}
+
+/**
+ * 校验一份围栏里的配置。key 用围栏在原文里的位置和长度：同一条消息每次重新拆分
+ * 得到同一个 key，控制台的排查输出靠它去重，不会每次渲染都刷一遍。
+ */
+function readChart(source: string, start: number, end: number): MessageChart {
+  const key = `${start}:${end}`;
+  const parsed = parseChartConfig(source);
+  if (!parsed.ok) {
+    reportChartIssue(`${key}:${source.length}`, parsed.reason);
+    return {ok: false, key, reason: parsed.reason};
+  }
+  const aria = readAriaDescription(parsed.option);
+  return {ok: true, key, option: parsed.option, label: aria};
+}
+
+/** 读屏描述：配置里 aria.label.description，没有就是空串（界面再用「图表」顶上）。 */
+function readAriaDescription(option: Record<string, unknown>): string {
+  const base = option.baseOption;
+  const holder =
+    typeof base === 'object' && base !== null ? (base as Record<string, unknown>) : option;
+  const aria = holder.aria;
+  if (typeof aria !== 'object' || aria === null) {
+    return '';
+  }
+  const label = (aria as Record<string, unknown>).label;
+  if (typeof label !== 'object' || label === null) {
+    return '';
+  }
+  const description = (label as Record<string, unknown>).description;
+  return typeof description === 'string' ? description.slice(0, 300) : '';
 }
 
 /** 错误降级用的缓存：同一条消息只解析一次（每条气泡每次渲染都会问一次）。 */

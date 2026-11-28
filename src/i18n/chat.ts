@@ -34,6 +34,8 @@ const zhCN = {
   waitForReply: '请等待 AI 回答完毕',
   image: '图片',
   imageUnavailable: '图片没能显示',
+  chart: '图表',
+  chartUnavailable: '图表没能显示',
 };
 
 export type ChatCopy = typeof zhCN;
@@ -71,6 +73,8 @@ const zhTW: ChatCopy = {
   waitForReply: '請等待 AI 回答完畢',
   image: '圖片',
   imageUnavailable: '圖片沒能顯示',
+  chart: '圖表',
+  chartUnavailable: '圖表沒能顯示',
 };
 
 const en: ChatCopy = {
@@ -106,6 +110,8 @@ const en: ChatCopy = {
   waitForReply: 'Please wait for the AI to finish answering',
   image: 'Image',
   imageUnavailable: 'The image could not be shown',
+  chart: 'Chart',
+  chartUnavailable: 'The chart could not be shown',
 };
 
 export const chat: Record<Locale, ChatCopy> = {'zh-CN': zhCN, 'zh-TW': zhTW, en};

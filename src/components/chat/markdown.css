@@ -241,3 +241,18 @@
 .markdown > .chat-image-figure:last-child {
   margin-bottom: 0;
 }
+
+/* ECharts 图表：按气泡宽度缩放，固定 4:3 的高度比（图表本身按容器大小画）。
+   没通过校验或没画出来时只留一行灰字提示，不显示配置。 */
+.markdown .chat-chart {
+  width: 100%;
+  max-width: 28rem;
+  aspect-ratio: 4 / 3;
+  margin: 0.5rem 0;
+}
+
+.markdown .chat-chart-failed {
+  color: var(--color-base-content);
+  opacity: 0.6;
+  font-size: 0.875rem;
+}

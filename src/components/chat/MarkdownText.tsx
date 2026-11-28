@@ -6,6 +6,8 @@ import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import type {PluggableList} from 'unified';
+import {type MessageChart, rehypeMessageCharts} from './chart-marks.ts';
+import {EChartView} from './EChartView.tsx';
 import {type MessageImage, rehypeMessageImages} from './image-marks.ts';
 
 type HighlighterModule = typeof import('./highlighter.ts');
@@ -206,6 +208,11 @@ export const MarkdownText = memo(function MarkdownText({
   imageLabel,
   imageUnavailableLabel,
   onImageLoad,
+  charts = [],
+  showCharts = true,
+  chartLabel,
+  chartUnavailableLabel,
+  onChartReady,
 }: {
   text: string;
   /** 代码块复制按钮的文字（i18n copy / copied）。 */
@@ -221,6 +228,16 @@ export const MarkdownText = memo(function MarkdownText({
   imageUnavailableLabel?: string;
   /** 图片加载完长高了：滚动容器贴底时靠它继续跟随（不贴底就保持阅读位置）。 */
   onImageLoad?: () => void;
+  /** 消息里的 ECharts 图表（message-body.ts 拆出来的，按标记编号排列）。 */
+  charts?: readonly MessageChart[];
+  /** 图表显不显示：和 showImages 一样，打字机放完才是 true。 */
+  showCharts?: boolean;
+  /** 配置里没有读屏描述时图表的替代文字（i18n chart）。 */
+  chartLabel?: string;
+  /** 图表没通过校验或没画出来时的提示（i18n chartUnavailable）。 */
+  chartUnavailableLabel?: string;
+  /** 图表画完长高了：滚动容器贴底时靠它继续跟随。 */
+  onChartReady?: () => void;
 }) {
   // 组件表：链接在新窗口打开；图片只认校验过的内嵌 SVG，其余地址清空；表格外面套
   // 一层可以横着滚；代码块进 CodeBlock。复制按钮的文案跟着语言环境走，
@@ -256,6 +273,29 @@ export const MarkdownText = memo(function MarkdownText({
           />
         );
       },
+      // 图表占位（chart-marks.ts 改写出来的、带 data-chart-index 的 div）：按编号取校验过
+      // 的配置来画。别的 div 原样输出。
+      div({node, children, ...rest}) {
+        // 节点是 chart-marks.ts 手工构造的，属性名保持原样的 data-chart-index
+        // （只有经过 HTML 解析的节点才会被规范成 dataChartIndex）。
+        const raw = node?.properties?.['data-chart-index'];
+        if (typeof raw !== 'number') {
+          return <div {...rest}>{children}</div>;
+        }
+        const chart = charts[raw];
+        if (chart === undefined || !chart.ok) {
+          return null;
+        }
+        return (
+          <EChartView
+            chartKey={chart.key}
+            option={chart.option}
+            label={chart.label === '' ? (chartLabel ?? '') : chart.label}
+            unavailableLabel={chartUnavailableLabel ?? ''}
+            {...(onChartReady === undefined ? {} : {onReady: onChartReady})}
+          />
+        );
+      },
       table({children}) {
         return (
           <div className="markdown-table-wrap">
@@ -271,7 +311,7 @@ export const MarkdownText = memo(function MarkdownText({
         );
       },
     }),
-    [copyLabel, copiedLabel, onImageLoad],
+    [copyLabel, copiedLabel, onImageLoad, charts, chartLabel, chartUnavailableLabel, onChartReady],
   );
   // 只带图片标记的文本才走改写插件：没有图片时插件不挂，渲染路径跟以前完全一样。
   const rehypePlugins = useMemo<PluggableList>(
@@ -288,8 +328,28 @@ export const MarkdownText = memo(function MarkdownText({
           },
         },
       ],
+      [
+        rehypeMessageCharts,
+        {
+          charts,
+          showCharts,
+          labels: {
+            chart: chartLabel ?? '',
+            unavailable: chartUnavailableLabel ?? '',
+          },
+        },
+      ],
     ],
-    [images, showImages, imageLabel, imageUnavailableLabel],
+    [
+      images,
+      showImages,
+      imageLabel,
+      imageUnavailableLabel,
+      charts,
+      showCharts,
+      chartLabel,
+      chartUnavailableLabel,
+    ],
   );
   return (
     <div className="markdown">

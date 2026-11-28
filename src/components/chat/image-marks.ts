@@ -32,7 +32,8 @@ export function captionMark(id: number): string {
 
 /** 去掉全部标记字符：读屏、复制、错误降级用这个，别让私用区字符漏出去。 */
 export function stripMarkCharacters(text: string): string {
-  return text.replace(/[\ue000-\ue003\ue100-\ue1ff]/g, '');
+  // \ue004 是图表占位的开头（chart-marks.ts），读屏和降级文本里同样要去掉。
+  return text.replace(/[\ue000-\ue004\ue100-\ue1ff]/g, '');
 }
 
 /**
