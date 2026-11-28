@@ -11,6 +11,7 @@ import {
 import {useEffect, useRef, useState} from 'react';
 import type {FeedbackValue} from '../../api/feedback.ts';
 import type {Message} from '../../type/chat.ts';
+import {copyableText} from './message-body.ts';
 
 /**
  * 气泡下方的脚注：常驻矮条，固定预留一小段高度——hover 型按钮出现时布局不跳动。
@@ -104,8 +105,9 @@ export function MessageActions({
     [],
   );
   // 复制：用户提问（最后一轮和更早轮都有）复制纯文本，助手正常轮复制
-  // message.text 原始 Markdown（不序列化 DOM——复制渲染结果会把表格、
-  // 公式的排版带走）。失败/被停的轮次不出 hover 区（内容矩阵）。
+  // message.text 的 Markdown（不序列化 DOM——复制渲染结果会把表格、公式的排版带走），
+  // 但内嵌图片和 echarts 图表整段去掉，只留可见文本（见 message-body.ts 的
+  // copyableText）。失败/被停的轮次不出 hover 区（内容矩阵）。
   const canCopy = message.role === 'user' || (!failed && !stopped);
   // 点赞点踩只在助手气泡、正常轮（failed/aborted 不显示——没答完的回答
   // 没什么可评价）、且 message.turnId 非空时显示：从上游回填的旧会话消息
@@ -120,7 +122,9 @@ export function MessageActions({
     message.turnId !== undefined;
   async function copyMessage() {
     try {
-      await navigator.clipboard.writeText(message.text);
+      await navigator.clipboard.writeText(
+        message.role === 'assistant' ? copyableText(message.text) : message.text,
+      );
     } catch {
       // clipboard 不可用/没权限时静默失败（本部署 https/localhost，正常可用）。
       return;

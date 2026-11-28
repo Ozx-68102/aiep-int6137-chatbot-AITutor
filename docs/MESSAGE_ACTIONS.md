@@ -80,7 +80,7 @@
 
 ## 未来的按钮（占位登记，不在本期）
 
-- **复制**：用户提问和助手回答气泡下方都有。助手侧复制原始 Markdown（`message.text`，不序列化 DOM——复制渲染结果会把表格、公式的排版带走），用户侧复制纯文本。clipboard 不可用时静默失败（本部署 https/localhost，正常可用）。见调研 [frontend-chat.md](improvement-research/frontend-chat.md) N6。
+- **复制**：用户提问和助手回答气泡下方都有。助手侧复制 `message.text` 的 Markdown（不序列化 DOM——复制渲染结果会把表格、公式的排版带走），但内嵌 SVG 图片和 `echarts` 图表整段去掉，只留可见文本（2026-11-28，见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)「复制只复制可见文本」），用户侧复制纯文本。clipboard 不可用时静默失败（本部署 https/localhost，正常可用）。见调研 [frontend-chat.md](improvement-research/frontend-chat.md) N6。
 - **点赞 / 点踩**：只在助手气泡下方；**失败、被停的轮次不显示**（没答完的东西没什么可评价）。后端核实已完成：接口的路径、参数、鉴权见 [FASTGPT_API.md](FASTGPT_API.md)「点赞与点踩」一节（对着 v4.14.5 源码核实，2026-11-05 首次测试通过），第四期已实现。
 - 未来按钮都进脚注的 hover 区，服从同一套矩阵和交互规则。
 

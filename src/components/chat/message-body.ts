@@ -150,6 +150,40 @@ function readAriaDescription(option: Record<string, unknown>): string {
   return typeof description === 'string' ? description.slice(0, 300) : '';
 }
 
+/**
+ * 复制按钮要复制的文本：只留用户看得见的文字，内嵌图片（含方括号里的说明）和
+ * ```echarts 围栏（含里面的 JSON）整段去掉。
+ *
+ * 为什么不复制它们：图片是几千字符的 Base64，图表是一整份 JSON 配置，粘贴到别处
+ * 都是读不懂的乱码，拿走也没有用。这是维护者 2026-11-28 定的规矩：复制只复制可见
+ * 文本。以后页面上再多一种这样的内容（新的图、新的围栏），要同步加进这里。
+ *
+ * 识别走 Markdown 解析器，和 splitMessageBody 用同一套规则：代码块里作为示例写的
+ * `![…](…)` 不会被误删。这里不做校验，也不往控制台输出（复制时重复报告没有意义）。
+ * 删除后连续的空行折叠成一个段落分隔，首尾空白去掉。
+ */
+export function copyableText(text: string): string {
+  const tree = processor.parse(text) as unknown as MdNode;
+  const found: MdNode[] = [];
+  collectImages(tree, found);
+  if (found.length === 0) {
+    return text;
+  }
+  let result = '';
+  let cursor = 0;
+  for (const node of found) {
+    const start = node.position?.start?.offset;
+    const end = node.position?.end?.offset;
+    if (start === undefined || end === undefined) {
+      continue;
+    }
+    result += text.slice(cursor, start);
+    cursor = end;
+  }
+  result += text.slice(cursor);
+  return result.replace(/\n{3,}/g, '\n\n').trim();
+}
+
 /** 错误降级用的缓存：同一条消息只解析一次（每条气泡每次渲染都会问一次）。 */
 const degradedCache = new Map<string, string>();
 const DEGRADED_CACHE_LIMIT = 50;

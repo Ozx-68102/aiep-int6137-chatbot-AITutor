@@ -242,13 +242,20 @@
   margin-bottom: 0;
 }
 
-/* ECharts 图表：按气泡宽度缩放，固定 4:3 的高度比（图表本身按容器大小画）。
-   没通过校验或没画出来时只留一行灰字提示，不显示配置。 */
+/* ECharts 图表：做成一张独立的卡片，让用户一眼看出这是一块图而不是正文。
+   气泡底色是 base-300 灰，卡片用 base-100 白底加 base-300 边框和圆角，内边距留一圈。
+   宽度跟气泡走（最宽 28rem），内部按 4:3 画；box-sizing 用 border-box，
+   内边距和边框都算在宽高里，ResizeObserver 量到的就是图实际能用的区域。 */
 .markdown .chat-chart {
+  box-sizing: border-box;
   width: 100%;
   max-width: 28rem;
   aspect-ratio: 4 / 3;
   margin: 0.5rem 0;
+  padding: 0.5rem;
+  background: var(--color-base-100);
+  border: 1px solid var(--color-base-300);
+  border-radius: 0.75rem;
 }
 
 .markdown .chat-chart-failed {
