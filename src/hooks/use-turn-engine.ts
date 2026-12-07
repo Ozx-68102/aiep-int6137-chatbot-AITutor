@@ -33,49 +33,44 @@ export type TurnEngineDeps = {
   markEntering: (id: string) => void;
   setNotice: (notice: string | null) => void;
   setDraft: (draft: string) => void;
-  /** 会话类 401 的统一出口：ApiError 透传给 App 层（带 reason 进入留在原页面的过期状态，不带回退整页登录）。 */
+  /** 会话认证 401 错误的统一回调：将 ApiError 交由上层处理（携带 reason 时保留原页面并标记会话失效，否则退回整页登录界面）。 */
   onAuthError: (error: ApiError) => void;
   onConnectionWarning: () => void;
 };
 
 /**
- * 流式回答引擎：发送一轮问答、把流式文本应用到气泡、停止、重试、续传，
- * 以及进行中状态登记（pending 标记、aborter/停止器注册表）。
+ * 流式对话轮次引擎：负责发送提问、将流式增量文本更新至消息气泡、停止生成、重试与编辑重发、断流续传，
+ * 以及维护进行中的会话状态（pending 集合、AbortController 映射表与停止操作映射表）。
  *
- * 拆分出去的配套模块：线程加载（切到还没加载历史的会话时拉取记录）在
- * use-thread-loader，断流恢复的编排在 use-reply-recovery，轮询器登记表在
- * session/poller-registry.ts，消息变换（纯函数）在 session/turn-actions.ts。
+ * 配套模块职责：useThreadLoader 负责拉取会话历史消息，useReplyRecovery 负责流连接中断后的状态探测与恢复，
+ * session/poller-registry.ts 管理部分回复轮询实例，session/turn-actions.ts 提供消息列表的纯函数变换。
  *
- * 依赖放进 ref、在效果里镜像：流式回答是跨渲染的长异步流程，回调和
- * 会话列表都要拿最新的一份；渲染期间写 ref 是被禁止的（react/refs）。
+ * 流式响应是跨越多次渲染的异步过程，所有外部依赖均通过 useEffect 同步至 ref（禁止在渲染期间写入 ref），确保异步回调读取最新状态。
  */
 export function useTurnEngine(deps: TurnEngineDeps) {
   const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
   const [sessionWarning, setSessionWarning] = useState<{sessionId: string; text: string} | null>(
     null,
   );
-  // 会话 id → 上游工作流最新节点名：等待气泡里显示；第一个内容增量到达、
-  // 这一轮结束（所有结局）时清掉。
+  // 记录各会话当前运行的上游工作流节点名称，用于在等待状态气泡中展示进度；
+  // 在收到首个正文增量或本轮对话结束时清除。
   const [progressBySession, setProgressBySession] = useState<Record<string, string>>({});
-  // 要「打字机播放」的消息 id 集合：本轮流的第一个内容增量到达时登记
-  // （见 sendQuestion 的 onDelta），播放组件放完自己把 id 移出登记；轮次以中止/断流/
-  // 发送失败收场时由引擎移出登记——播放组件的 present 变 false，立刻全部显示。
-  // 播放只是视觉层，动画状态不进 sessions。
+  // 启用打字机逐字渲染效果的消息 ID 集合：在本轮流式响应收到首个正文增量时加入集合（见 sendQuestion），
+  // 播放组件渲染完毕后自行移出；若轮次因用户停止、流中断或请求失败结束，则由引擎主动移出集合，
+  // 使消息组件立即展示完整文本。该集合仅控制视图展示，不写入 sessions 数据模型。
   const [presentIds, setPresentIds] = useState<Set<string>>(() => new Set());
   const sendingRef = useRef<Set<string>>(new Set());
   const aborters = useRef(new Map<string, {controller: AbortController; turnId: string}>());
   const stoppers = useRef(new Map<string, Promise<void>>());
-  // 登录世代编号：resetForLogin 每次把它加一。跨 await 的流程出发时记下当时的
-  // 编号，回来写任何状态之前先核对编号没变；变了说明中间退出或重新登录过，
-  // 这段流程整个放弃，旧登录态的在途请求就不会把结果写进新登录的会话里。
-  // 与 use-service-status 里确认循环用的世代编号是两个各自独立的计数。
+  // 登录代次序号：每次调用 resetForLogin 时递增。异步流程发起前记录当前序号，
+  // 在 await 恢复后写入任何状态前核对该序号是否一致；若已变化，说明期间发生过登出或重新登录，
+  // 立即中止后续状态更新，防止旧登录会话的在途响应污染新会话（与 useServiceStatus 的探测代次序号相互独立）。
   const loginGeneration = useRef(0);
   const depsRef = useRef(deps);
   const textRef = useRef(translations[deps.locale]);
-  // pending 会话集合的镜像：断线补查的监听器注册一次，要能读到最新的一份。
+  // 保存最新的 pendingIds 集合供只注册一次的网络恢复与可见性监听器读取。
   const pendingIdsRef = useRef(pendingIds);
-  // refreshThread 的函数指针：catchUp 效果注册一次、调用链只经 ref 读可变量，
-  // 与线程加载层的 resumePartialRef 同一个做法；镜像效果在下面。
+  // 保存 refreshThread 的最新引用供 catchUp 监听器调用，在 loader 初始化后的 useEffect 中赋值。
   const refreshThreadRef = useRef<((sessionId: string) => Promise<void>) | null>(null);
   useEffect(() => {
     depsRef.current = deps;
@@ -84,9 +79,7 @@ export function useTurnEngine(deps: TurnEngineDeps) {
   });
 
   const loader = useThreadLoader({deps, loginGeneration});
-  // 轮询器登记表只在挂载时建一次，表里的停止函数跨渲染保持不变。
-  // handlers 捕获的是首帧的函数：它们全部经 ref 读可变量（depsRef、
-  // loginGeneration、resumePartialRef），行为与拆分前逐次捕获一致。
+  // 轮询器注册表仅在组件挂载时创建一次，其回调内部均通过 ref 读取最新状态（depsRef、loginGeneration、refreshThreadRef）。
   const [pollers] = useState(() =>
     createPollerRegistry({
       applyPartial: applyPartialForPoller,
@@ -108,20 +101,17 @@ export function useTurnEngine(deps: TurnEngineDeps) {
     return () => {
       active.stopAll();
     };
-    // pollers 是挂载时建一次的登记表，从不更换：放进依赖数组不会让效果重跑。
+    // pollers 在组件生命周期内引用恒定，放入依赖数组不会触发 useEffect 重复执行。
   }, [pollers]);
 
-  // 服务器确认可以连通 / 页面回到可见：还在等回答的会话可能在断线期间有了
-  // 进展，挨个补查一次线程（refreshThread 里带着续传逻辑）。
-  // 断线补查不再直接监听浏览器的 online：online 只说明网卡通了，服务器未必
-  // 可以连通，那时补查多半无谓失败一次，还会和 use-service-status 的主动探测
-  // 形成双份补查。改为监听探测确认成功后广播的 networkOkEvent（见
-  // src/session/poll.ts）：补查与横幅撤销发生在同一时刻。
+  // 当服务端恢复可达或页面重新变为可见时，逐一刷新仍处于等待回复状态的会话（refreshThread 内部包含轮询续传逻辑）。
+  // 此处监听 useServiceStatus 在连通性探测通过后广播的 networkOkEvent（见 src/session/poll.ts），
+  // 而不直接监听浏览器 online 事件（本地网络接口恢复时服务端未必可达），使会话状态同步与离线横幅清除在同一时刻执行。
   useEffect(() => {
     function catchUp() {
       for (const sessionId of pendingIdsRef.current) {
         if (sendingRef.current.has(sessionId)) {
-          // 这场会话正由本页流式回答：让流自己收尾，别在这儿换掉消息列表。
+          // 当前标签页正在维持该会话的流式请求，交由流读取流程自身处理收尾，不在此处覆盖消息列表。
           continue;
         }
         void refreshThread(sessionId);
@@ -140,8 +130,7 @@ export function useTurnEngine(deps: TurnEngineDeps) {
     };
   }, []);
 
-  // resumePartial 和 refreshThread 的镜像放在线程加载层、恢复层创建之后：
-  // 调用点都在异步回调里，执行时这里早已把最新的函数放进 ref。
+  // 在 useThreadLoader 与 useReplyRecovery 初始化之后，通过 useEffect 同步回调函数引用供异步流程调用。
   useEffect(() => {
     loader.resumePartialRef.current = recovery.resumePartial;
     refreshThreadRef.current = loader.refreshThread;
@@ -170,7 +159,7 @@ export function useTurnEngine(deps: TurnEngineDeps) {
     }));
   }
 
-  /** 轮询器拿到半截文字时的回调：转给恢复层的 applyPartialText。 */
+  /** 轮询器获取到已生成的部分回复文本时，转发至 recovery.applyPartialText 更新消息气泡。 */
   function applyPartialForPoller(
     sessionId: string,
     turnId: string,
@@ -197,7 +186,7 @@ export function useTurnEngine(deps: TurnEngineDeps) {
 
   function markTurnStatus(sessionId: string, turnId: string, status: 'failed' | 'aborted') {
     if (turnId === '') {
-      // 轮次编号为空：连 updateSession 都不调，与拆分前一致。
+      // turnId 为空字符串时跳过会话状态更新。
       return;
     }
     depsRef.current.updateSession(sessionId, (session) => ({
@@ -207,17 +196,16 @@ export function useTurnEngine(deps: TurnEngineDeps) {
   }
 
   /**
-   * 重发一轮：重新答一遍同一句提问（重试），或者用改过的文字重新问一遍
-   * （编辑重发，docs/MESSAGE_ACTIONS.md 第三期）。
+   * 重新发送指定轮次：使用原提问重新生成回答（重试），或使用修改后的提问文本重新发起对话
+   * （编辑重发，见 docs/MESSAGE_ACTIONS.md）。
    *
-   * 提问留在原处，旧的回答（连同脚注里的状态提示）去掉。新的回答算新的一轮，
-   * 服务器会把上一轮在上游留下的记录删掉，历史里不会出现两遍问答。
+   * 原提问气泡保留在原位置，移除该轮原有的助手回答及其状态脚注。新回答分配新的 turnId，
+   * 服务端会同步清理上一轮在上游留下的对话记录，避免历史记录中出现重复问答。
    *
-   * 传了 editedText 就是编辑重发：提问气泡的文字就地换成新的。发送没有成功
-   * （409 繁忙、请求没有生效、后端没接下）时按 Gemini 的做法整轮回滚：新文字
-   * 回输入框（busy 路径的 setDraft 负责），提问恢复原文，被去掉的回答连同
-   * 状态提示恢复——动手改界面之前先把这一轮快照下来。请求已经生效的（流
-   * 中途断了）不回滚：服务器那边旧轮已经删了，回滚反而与事实不符。
+   * 传入 editedText 时为编辑重发，就地更新用户提问气泡文本。在修改界面状态前先保存该轮消息快照：
+   * 若请求未能启动（如 409 会话繁忙、请求未送达服务端或被服务端拒绝），则将整轮消息回滚至快照状态
+   * （繁忙场景还会将新文本回填至输入框）；若服务端已受理请求但流式传输中途断开，服务端已删除旧轮次，
+   * 此时不执行回滚，转由断流恢复流程同步。
    */
   async function retryTurn(sessionId: string, turnId: string, editedText?: string) {
     if (sendingRef.current.has(sessionId)) {
@@ -282,18 +270,18 @@ export function useTurnEngine(deps: TurnEngineDeps) {
     }));
   }
 
-  /** 某一轮问的是什么（查找逻辑在 session/turn-actions.ts 的同名函数）。 */
+  /** 查找指定会话中某轮对话的用户提问文本（纯函数逻辑位于 session/turn-actions.ts）。 */
   function questionOfTurn(sessionId: string, turnId: string): string | null {
     const messages = depsRef.current.sessions.find((item) => item.id === sessionId)?.messages ?? [];
     return questionOfTurnInMessages(messages, turnId);
   }
 
-  /** 记下这场会话最新的进度节点名（等待气泡里显示）。 */
+  /** 记录指定会话最新的上游工作流节点名称，用于在等待气泡中展示进度。 */
   function setSessionProgress(sessionId: string, name: string) {
     setProgressBySession((current) => ({...current, [sessionId]: name}));
   }
 
-  /** 清掉这场会话的进度文本：本来就没有时返回同一份引用，不触发重渲染。 */
+  /** 清除指定会话的工作流进度文本；若原本不存在则返回原对象引用以避免重渲染。 */
   function clearProgress(sessionId: string) {
     setProgressBySession((current) => {
       if (current[sessionId] === undefined) {
@@ -311,7 +299,7 @@ export function useTurnEngine(deps: TurnEngineDeps) {
     );
   }
 
-  /** 播放收尾（组件放完）或取消（停止、断流、发送失败）：id 移出登记。幂等。 */
+  /** 打字机渲染完成或因停止、流中断、发送失败而取消时，将消息 ID 移出集合（幂等）。 */
   function endPresent(messageId: string) {
     setPresentIds((current) => {
       if (!current.has(messageId)) {
@@ -331,7 +319,7 @@ export function useTurnEngine(deps: TurnEngineDeps) {
     });
   }
 
-  /** 新的一轮开始了：上一轮的横幅（比如「这场对话还有一条正在回答」）不再占着位置。 */
+  /** 发起新一轮对话时清除当前会话此前残留的会话级警示横幅。 */
   function clearSessionWarning(sessionId: string) {
     setSessionWarning((current) => (current?.sessionId === sessionId ? null : current));
   }
@@ -349,13 +337,13 @@ export function useTurnEngine(deps: TurnEngineDeps) {
     const retryOf = options?.retryOf;
     const onRollback = options?.onRollback;
     const previousLastMessageAt = options?.previousLastMessageAt;
-    // 出发时的登录世代编号：后面每次写状态之前都核对它，退出/重新登录后整段放弃。
+    // 记录发起请求时的登录代次序号，后续每次写入状态前均核对该序号，若已登出或重新登录则中止更新。
     const generation = loginGeneration.current;
     const assistantId = crypto.randomUUID();
     const controller = new AbortController();
     aborters.current.set(sessionId, {controller, turnId});
-    // 本轮播放有没有登记过：第一个内容增量到达就登记，不等 done 帧——
-    // done 帧到达时全文已经渲染过一帧，晚登记会先闪现全文再退回播放。
+    // 记录本轮是否已启用打字机渲染：收到首个正文增量时立即登记，不等待 done 帧；
+    // 若等到 done 帧到达时全文已渲染过一帧，再登记会导致界面先闪现全文又退回逐字渲染。
     let presentMarked = false;
     try {
       addWaitingMessage(sessionId, assistantId, turnId);
@@ -365,11 +353,10 @@ export function useTurnEngine(deps: TurnEngineDeps) {
         turnId,
         (chunk) => {
           if (generation !== loginGeneration.current) {
-            // 已经退出登录：这条流的内容不再属于当前会话，放弃。
+            // 登录代次已变更，当前流式数据不再属于活动登录会话，直接丢弃。
             return;
           }
-          // 第一个内容增量到达：进度文本完成使命（清空是幂等的，
-          // 后续增量拿到同一份引用，不再触发重渲染）。
+          // 收到首个正文增量后清除工作流节点进度（幂等操作，后续增量不会触发额外重渲染）。
           clearProgress(sessionId);
           if (!presentMarked) {
             presentMarked = true;
@@ -387,14 +374,13 @@ export function useTurnEngine(deps: TurnEngineDeps) {
         },
       );
       if (generation !== loginGeneration.current) {
-        // 流的期间退出过登录：三张表已被 resetForLogin 清空，下面所有分支都
-        // 不再执行，免得旧一轮的结局写进刚登录的新会话。
+        // 流式传输期间发生过登出或重新登录，相关状态表已由 resetForLogin 清空，直接退出以避免写入新会话。
         return;
       }
-      // 流结束（五种结局都一样）：进度文本不再有意义。
+      // 流式请求结束（无论何种终态），清除工作流节点进度提示。
       clearProgress(sessionId);
       if (outcome === 'busy') {
-        // 这场会话已经有一轮在写，这一次没发出去。把问题放回输入框，等答完再发。
+        // 当前会话已有另一轮回复正在生成（409 冲突），移除本轮临时消息并将提问回填至输入框。
         endPresent(assistantId);
         removeTurn(sessionId, turnId, previousLastMessageAt);
         depsRef.current.setDraft(question);
@@ -402,59 +388,54 @@ export function useTurnEngine(deps: TurnEngineDeps) {
         setSessionWarning({sessionId, text: textRef.current.roundBusy});
         await refreshThread(sessionId);
         if (generation !== loginGeneration.current) {
-          // 读线程的期间退出过登录：回滚不再执行，免得把旧消息快照插进新会话。
+          // 刷新会话期间登录代次已变更，跳过回滚操作以免将旧快照写入新会话。
           return;
         }
-        // 重发（重试/编辑重发）没发出去：把旧轮次放回来。refreshThread 一般已经
-        // 从服务器带回旧轮次，这里是读线程失败时的保底处理；恢复本身是幂等的。
+        // 重试或编辑重发因繁忙未能发起时恢复旧轮次快照；refreshThread 成功时通常已拉回服务端旧轮次，
+        // 此处作为刷新请求失败时的回退处理（恢复操作本身幂等）。
         onRollback?.();
         return;
       }
       if (outcome === 'aborted') {
-        // 被停的轮次不播放：半截文字立即全部显示。
+        // 已停止的轮次关闭打字机动画，立即显示目前已接收的全部文本。
         endPresent(assistantId);
-        // 用户按了停止。停止流程负责收尾：它去问服务器这一轮到底怎么样，
-        // 页面上打上的标记要跟服务器一致。
+        // 等待 stopSending 注册的收尾 Promise 完成，使前端消息终态标记与服务端探测结果保持一致。
         const stop = stoppers.current.get(sessionId);
         if (stop) {
           await stop;
           return;
         }
-        // 没有收尾流程可等（理论上不会发生）：就地把这一轮标成被停。
+        // 若未找到对应的停止收尾任务，直接将本轮标记为 aborted。
         markTurnStatus(sessionId, turnId, 'aborted');
         return;
       }
       if (outcome === 'interrupted') {
-        // 断流补回的回答一律立即全部显示，不走播放。
+        // 流连接中断后恢复的回复直接显示完整已接收文本，不使用打字机动画。
         endPresent(assistantId);
         await recovery.recoverReply(sessionId, turnId);
         return;
       }
       if (outcome === 'not-started') {
-        // 请求没有生效，服务器上没有这一轮。这一轮不能悬空——用户永远要有
-        // 下一次机会：连不上照旧归横幅报，轮次级重试入口按场景保住。
+        // 请求未能送达或未在服务端生效：除展示连接异常提示外，还需确保用户可在该轮次上重新发起重试。
         endPresent(assistantId);
         if (onRollback !== undefined) {
-          // 重试/编辑重发没发出去：空的气泡去掉，旧轮次放回原样——旧轮次的
-          // 状态提示和重试按钮跟着回来。
+          // 重试或编辑重发未生效：移除空助手气泡并回滚至旧轮次快照，恢复原有的状态脚注与重试入口。
           removeTurnAnswer(sessionId, turnId);
           onRollback();
         } else {
-          // 第一次发送没有生效：空气泡留下并标成 failed——气泡带着 turnId，
-          // 脚注里就给得出重试按钮（P2）。
+          // 首次发送未生效：保留携带 turnId 的空助手气泡并标记为 failed，以便气泡脚注渲染重试按钮。
           markTurnStatus(sessionId, turnId, 'failed');
         }
         depsRef.current.setNotice(textRef.current.connectionError);
       }
     } catch (error) {
       if (generation !== loginGeneration.current) {
-        // 已经退出登录：不存草稿、不挂提示、也不调 401 出口，别污染新登录的会话。
+        // 登录代次已变更，不暂存草稿、不显示错误提示，也不触发 401 处理，避免影响新登录会话。
         return;
       }
       endPresent(assistantId);
       if (error instanceof ApiError && error.status === 401) {
-        // 发送时被强制下线：发送前草稿已经清了，这句提问存起来，
-        // 登录后放回输入框。
+        // 发送请求返回 401：由于提交时已清空输入框草稿，此处暂存提问文本以便重新登录后恢复。
         removeTurnAnswer(sessionId, turnId);
         if (onRollback !== undefined) {
           onRollback();
@@ -469,28 +450,26 @@ export function useTurnEngine(deps: TurnEngineDeps) {
         return;
       }
       if (onRollback !== undefined) {
-        // 重发没成功：旧轮次放回原样（请求几乎可以肯定没有生效；万一生效了，
-        // 下一次读线程会用服务器的版本盖掉）。重试按钮跟着旧轮脚注回来，
-        // 碰到「连不上」这一轮也不悬空（P1）。
+        // 重试或编辑重发失败：移除本轮空助手气泡并回滚至旧轮次快照（若服务端实际已受理，下次刷新会话时将以服务端记录为准），
+        // 从而保留旧轮次脚注中的重试按钮。
         removeTurnAnswer(sessionId, turnId);
         onRollback();
       } else {
-        // 第一次发送没成功：空气泡留下并标成 failed——气泡带着 turnId，
-        // 脚注里给得出重试按钮，这一轮不悬空。
+        // 首次发送失败：保留携带 turnId 的空助手气泡并标记为 failed，使气泡脚注展示重试按钮。
         markTurnStatus(sessionId, turnId, 'failed');
       }
       if (connectionFailure(error)) {
         depsRef.current.onConnectionWarning();
         return;
       }
-      // 后端没接下（ApiError 带 detail）或别的异常：归横幅报，不再往消息流里插错误消息。
-      // 统一走 explain：简中原样显示 detail，英文/繁中优先按状态码映射（裁决规则在 src/api/failure.ts）。
+      // 服务端拒绝请求（携带 detail 的 ApiError）或其他异常统一通过顶部警示框提示，不在消息流内插入错误气泡。
+      // 错误文案统一由 explain 生成：简体中文优先显示 detail，英文与繁体中文优先按状态码映射（见 src/api/failure.ts）。
       depsRef.current.setNotice(
         explain(error, depsRef.current.locale, textRef.current.connectionError),
       );
     } finally {
-      // 世代编号变了就不清：resetForLogin 已经把三张表清空，重新登录后同一场
-      // 会话可能已经登记了新一轮，在这里误删会把新一轮的发送锁放开。
+      // 仅在登录代次未变时清理本轮登记：若发生过重新登录，resetForLogin 已清空各状态表，
+      // 同一会话可能已发起新一轮请求，此时不可误删新轮次的发送锁。
       if (generation === loginGeneration.current) {
         aborters.current.delete(sessionId);
         stoppers.current.delete(sessionId);
@@ -503,29 +482,27 @@ export function useTurnEngine(deps: TurnEngineDeps) {
     }
   }
 
-  /** 重新读一次线程：本体在 use-thread-loader，这里给引擎的回调和流程一个统一入口。 */
+  /** 重新拉取指定会话的历史消息（具体实现位于 useThreadLoader，此处为引擎内部提供统一转发入口）。 */
   async function refreshThread(sessionId: string) {
     await refreshThreadRef.current?.(sessionId);
   }
 
   /**
-   * 用户按了停止之后的收尾。
-   *
-   * 先让服务器记下停止（服务器写停止标记，再取消正在跑的任务），
-   * 再问服务器「这一轮还在写吗」这一个问题：还在写就接着等；明确说
-   * 没在写（404）就以数据库为准核对并修正，停了/写完/失败的标志在消息上，
-   * 气泡下方的脚注照标志渲染；会话死了（401）走统一的 401 出口。
-   * 页面不自己宣布停了。
+   * 用户点击停止生成后的收尾流程：
+   * 先向服务端发送中止请求（服务端写入停止标记并取消上游生成任务），再探测该会话是否仍在生成回复：
+   * - 若服务端仍在生成（HTTP 200），启动轮询继续跟踪并提示停止未生效；
+   * - 若服务端已结束生成（HTTP 404），重新拉取数据库中的会话消息，按服务端记录的终态标记（aborted / completed / failed）渲染气泡脚注；
+   * - 若登录会话已失效（HTTP 401），交由统一的 onAuthError 处理。
    */
   async function finishStop(sessionId: string, turnId: string, fallbackKey: string = '') {
     const generation = loginGeneration.current;
     try {
       await abortReply(sessionId, turnId);
     } catch {
-      // 服务器那边收不到也不碍事：页面已经不等这一轮了。
+      // 中止请求本身失败时忽略异常，继续执行后续状态探测与本地收尾。
     }
     if (generation !== loginGeneration.current) {
-      // 已经退出登录：停止的收尾不再做，免得把旧轮次的状态写进新会话、开新轮询。
+      // 登录代次已变更，中止后续停止收尾操作，避免将旧会话状态写入新会话或启动轮询。
       return;
     }
 
@@ -534,9 +511,7 @@ export function useTurnEngine(deps: TurnEngineDeps) {
       return;
     }
     if (probe.kind === 'unauthorized') {
-      // 会话死了：走统一的 401 出口（与 recoverReply 同款）。不挂连接横幅，
-      // 也不就地标 aborted——会话已失效，服务器那边停没停成，页面不知道，
-      // 不替服务器下结论。
+      // 登录会话已失效：交由统一的 onAuthError 处理，不标记连接异常，也不在本地擅自将消息标为 aborted。
       depsRef.current.onAuthError(probe.error);
       return;
     }
@@ -544,25 +519,22 @@ export function useTurnEngine(deps: TurnEngineDeps) {
       probe.kind === 'streaming' &&
       (probe.partial.turnId === null || probe.partial.turnId === turnId)
     ) {
-      // 服务器那边还在写：接着等，不能误报成已停止。
+      // 服务端生成任务仍在进行中，启动部分回复轮询并展示停止失败提示。
       pollers.startPolling(sessionId, turnId, fallbackKey);
       setSessionWarning({sessionId, text: textRef.current.replyStopFailed});
       return;
     }
     if (probe.kind === 'unreachable') {
-      // 问不到服务器：保留已收到的文字，就地把这一轮标成 aborted
-      // （用户确实按了停止，页面不替服务器下别的结论），连接问题归
-      // 常驻横幅。
+      // 无法连接服务端确认最终状态：保留已接收的部分文本，在本地将本轮标记为 aborted，并触发连接异常横幅。
       markTurnStatus(sessionId, turnId, 'aborted');
       depsRef.current.onConnectionWarning();
       return;
     }
-    // 明确说没在写（404，包括「Redis 里追的是别的轮次」）：以数据库为准
-    // 核对并修正，停了/写完/失败的标志在消息上，脚注照标志渲染。
+    // 服务端已结束本轮生成（HTTP 404 或正在追踪其他轮次）：重新拉取会话消息，以数据库记录的终态为准。
     await refreshThread(sessionId);
   }
 
-  /** 等待中的气泡没有轮次编号时，拿它的消息 id 当轮询的保底定位键；否则给空串。 */
+  /** 当等待状态的助手气泡缺少 turnId 时，返回其消息 id 作为轮询的备选定位键；否则返回空字符串。 */
   function fallbackKeyOf(sessionId: string): string {
     const messages = depsRef.current.sessions.find((item) => item.id === sessionId)?.messages ?? [];
     const waiting = messages.find((message) => message.waiting === true);
@@ -577,16 +549,15 @@ export function useTurnEngine(deps: TurnEngineDeps) {
     const turnId = entry?.turnId ?? '';
     const operation = finishStop(sessionId, turnId, fallbackKeyOf(sessionId));
     stoppers.current.set(sessionId, operation);
-    // 本地先断开：页面不等这一轮了。服务器那边由 finishStop 去说。
+    // 先中止本地流式 HTTP 连接，服务端侧的中止请求与状态核对由 finishStop 执行。
     entry?.controller.abort();
     await operation;
   }
 
   /**
-   * 退出登录/被强制退回登录页：把进行中的加载、轮询和等待标记一次清干净，
-   * 中止还在进行的发送请求，清空「正在发送」集合、取消器表和停止器表，
-   * 并把登录世代编号加一——还挂在 await 上的旧流程回来时发现编号变了，
-   * 会整段放弃，不再写任何状态（见 loginGeneration 的注释）。
+   * 退出登录或退回登录界面时重置引擎状态：递增登录代次序号（使所有挂起在 await 处的旧异步流程在恢复后自动中止），
+   * 中止所有在途流式连接，清空发送锁、AbortController 映射表、停止任务表、等待状态、打字机状态、工作流进度、
+   * 会话加载记录以及部分回复轮询器。
    */
   function resetForLogin() {
     loginGeneration.current += 1;

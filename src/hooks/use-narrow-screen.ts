@@ -1,9 +1,9 @@
 import {useEffect, useRef, useState} from 'react';
 
-/** 窄屏断点的查询串（O9）：TS 侧的唯一出处，初始状态和监听共用这一个值。 */
+/** 窄屏断点的媒体查询字符串，供初始视口判断与窗口尺寸变化监听统一复用。 */
 export const narrowQuery = '(max-width: 767px)';
 
-/** 当前视口是不是窄屏：与 useNarrowScreen 用同一个查询串，避免两处判断分家。 */
+/** 判断当前视口是否处于窄屏断点范围内，与 useNarrowScreen 共用同一媒体查询条件。 */
 export function narrowScreenNow(): boolean {
   return window.matchMedia(narrowQuery).matches;
 }

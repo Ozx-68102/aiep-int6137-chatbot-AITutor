@@ -26,10 +26,10 @@ def get_engine(settings: Settings | None = None) -> Engine:
             database=settings.database_name,
         ),
         connect_args={"connect_timeout": 5},
-        # 默认的连接池不做存活检查：数据库重启后，池里的旧连接要等第一批请求
-        # 碰到才报错。pool_pre_ping 在取连接前先探一下，坏连接自动重建。
+        # 启用借出前探活：当数据库重启导致池中已有连接失效时，在分配连接前
+        # 自动检测并重建，避免业务请求因借出失效连接而报错。
         pool_pre_ping=True,
-        # 显式写出池子大小（常驻 5 条，高峰可临时超借 10 条），好按负载调。
+        # 显式指定连接池容量参数（常驻 5 条连接，峰值允许临时溢出扩展 10 条）。
         pool_size=5,
         max_overflow=10,
     )

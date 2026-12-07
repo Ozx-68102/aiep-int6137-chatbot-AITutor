@@ -83,9 +83,8 @@ type AppFrameProps = {
 };
 
 /**
- * 已登录聊天页的整个框架：侧栏、聊天主体、设置弹窗、退出确认、就地重新
- * 登录弹窗和 Toast。状态和回调全部由 ChatApp 传入，这个组件只管渲染，
- * 自己不持有任何状态。
+ * 已登录状态下的聊天主视图框架：组合侧边栏、聊天主区域、个人资料弹窗、退出确认弹窗、
+ * 会话过期重新登录弹窗及全局轻提示（Toast）。组件本身不持有内部状态，数据与回调均由上层 ChatApp 传入。
  */
 export function AppFrame({
   narrow,
@@ -238,7 +237,7 @@ export function AppFrame({
           } catch (error) {
             applyFeedback(previous);
             if (error instanceof ApiError && error.status === 401) {
-              // 点赞途中被强制下线：跟其他动作一样走统一的 401 入口。
+              // 提交反馈返回 401 时，统一交由 handleAuthError 处理会话失效。
               handleAuthError(error);
               return;
             }
@@ -246,9 +245,8 @@ export function AppFrame({
               service.showConnectionWarning();
               return;
             }
-            // 后端拒绝（404 轮次不存在、502 上游没收到）或别的错：进输入区
-            // 上方的警示横幅；简中显示后端 detail 原文，英文/繁中优先按状态码
-            // 映射；上面已把消息上的反馈状态回退。
+            // 服务端拒绝（如 404 轮次不存在、502 上游调用失败）或其他异常：在输入区上方展示错误横幅
+            // （简中优先展示后端 detail，英文与繁中优先按状态码映射本地化文案），并在上方已回滚乐观更新的反馈状态。
             setNotice(explain(error, locale, text.actionFailed));
           }
         }}
@@ -270,8 +268,8 @@ export function AppFrame({
         }}
         onChangePassword={() => {
           password.setError(null);
-          // 真页面：地址变成 /change-pwd，压入一条历史记录，浏览器后退就能回来。
-          // markPasswordPushed 一并记下来路——改密成功后回到这里就地重新登录。
+          // 跳转至独立修改密码路由 /change-pwd 并压入浏览器历史栈，支持后退返回；
+          // 同时调用 markPasswordPushed 记录来源，以便修改密码成功后返回登录流程。
           routing.markPasswordPushed();
           void navigate(SELF_CHANGE_PWD);
         }}
@@ -295,9 +293,9 @@ export function AppFrame({
           void signOut();
         }}
       />
-      {/* 会话过期后的就地重新登录：Modal 里放 LoginScreen 同款卡片，不清聊天页的
-          任何状态；登录失败弹窗不关，错误留在表单里；成功由 openAccount 就地
-          恢复（刷新 profile 和会话列表）。disabled 不提供（终态，登录也没用）。 */}
+      {/* 会话过期后的当前页重新登录弹窗：复用 LoginScreen 表单并保留背后聊天视图的全部本地状态；
+          登录失败时错误保留在弹窗内，成功后由 openAccount 刷新个人资料与会话列表。
+          账号被停用（disabled）属于终态，不展示重新登录弹窗。 */}
       <ReloginModal
         open={sessionInvalid !== null && sessionInvalid.reason !== 'disabled' && reloginOpen}
         locale={locale}

@@ -8,23 +8,24 @@ logger = logging.getLogger("server.streaming.stopping")
 
 
 stop_tasks: set[asyncio.Task[None]] = set()
-# 要等完成的叫停：开新一轮之前上游必须已经收手。一是停止标记晚到的话，
-# 新开的那一轮会被自己人写的标记中止；二是 FastGPT v4.17.4 每场会话有
-# 生成锁，上一轮没收尾就发新一轮，上游直接回 chatIsGenerating 错误。
+# 按会话组织的待完成上游停止任务集合：启动新轮次前须等待上游终止执行并释放会话生成锁。
+# 一方面，若停止标记延迟写入，新发起的轮次可能被前一次遗留的停止标记误中止；
+# 另一方面，FastGPT v4.17.4 维护会话级生成锁，前一轮未收尾即发起新请求将触发
+# chatIsGenerating 错误。
 pending_stops: dict[UUID, set[asyncio.Task[None]]] = {}
 STOP_WAIT_SECONDS = 7.0
-# 叫停以后轮询上游生成锁的间隔和上限。实测叫停后约 0.2 到 0.7 秒放开；
-# 上限 5 秒和 v4.14.5 停止接口自己等工作流收尾的上限一致，加上叫停请求
-# 本身仍在 STOP_WAIT_SECONDS 之内。
+# 发送停止请求后轮询上游会话生成锁状态的间隔与最大等待时长。
+# 实测上游通常在收到停止请求后 0.2 至 0.7 秒内释放生成锁；5 秒轮询上限与停止请求
+# 自身耗时之和位于外层 STOP_WAIT_SECONDS 超时范围之内。
 UNLOCK_POLL_SECONDS = 0.2
 UNLOCK_WAIT_SECONDS = 5.0
 
 
 def ask_upstream_to_stop(session_id: UUID, wait: bool = False) -> None:
-    """给上游发停止请求，不等它返回。
+    """在后台异步向上游发送会话停止请求，不阻塞当前调用方。
 
-    wait 为真时把它记在会话上：开新一轮之前要等它完成，
-    也就是等上游放开这场会话的生成锁。
+    当 wait 为 True 时将该后台任务登记至会话的 pending_stops 集合，
+    供后续新发起的轮次在请求上游前等待上游完成终止并释放会话生成锁。
     """
     task = asyncio.create_task(_stop_upstream(session_id))
     stop_tasks.add(task)
@@ -44,11 +45,11 @@ def _forget_pending_stop(session_id: UUID, task: asyncio.Task[None]) -> None:
 
 
 async def wait_for_stop(session_id: UUID) -> None:
-    """等叫停上游的那几下完成。
+    """等待指定会话挂起的上游停止任务执行完毕（含上游生成锁释放轮询）。
 
-    停止是一个运行态标记：标记写进去，上游才会在下一个节点边界收手。
-    标记晚到的话，新开的那一轮会被自己人写的停止标记中止；上游没放开
-    生成锁就开新一轮，会被上游以 chatIsGenerating 拒掉。
+    FastGPT v2 通过运行态停止标记通知工作流在下一个节点边界终止执行：
+    若不等待前序停止请求完成即启动新轮次，延迟送达的停止标记可能误中止新轮次，
+    或因上游尚未释放会话生成锁而收到 chatIsGenerating 错误。
     """
     tasks = pending_stops.get(session_id)
     if not tasks:
@@ -69,9 +70,8 @@ async def _stop_upstream(session_id: UUID) -> None:
     if not stopped:
         logger.info("上游停止请求未返回成功状态 session_id=%s", session_id)
         return
-    # 停止接口写完标记就返回，上游要到下一个节点边界收手、写完这一轮
-    # 的记录才放开生成锁。轮询到锁放开（或到上限）这个任务才算完成，
-    # wait_for_stop 的等待才有意义。
+    # 上游停止接口写完标记即返回，工作流运行至下一节点边界终止并写完记录后才释放生成锁；
+    # 此处持续轮询直至锁释放或超时，确保 wait_for_stop 返回时上游已可接收新请求。
     loop = asyncio.get_running_loop()
     started = loop.time()
     while await fastgpt.is_generating(session_id):

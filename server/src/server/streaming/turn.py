@@ -19,27 +19,22 @@ async def relay_turn(
     relay: Relay,
     fastgpt: FastGPT,
 ) -> None:
-    # 这一轮先记进我们自己的表：我们的进程要是中途死了，
-    # 表里留着这一轮的提问，页面上不会少一轮。
+    # 预先在本地数据库写入本轮提问行与 streaming 占位回复行，
+    # 避免服务进程在生成中途异常退出时丢失用户已提交的提问记录。
     await asyncio.to_thread(chat_log.begin_round, chat_id, UUID(turn_id), message)
     try:
-        # 上一轮失败后朝上游补发的叫停，必须赶在调上游之前完成：
-        # v2 的停止是运行态标记，上游每轮开始先删标记，标记晚到的话，
-        # 新开的这一轮会被自己人写的标记中止。这个等待原来在
-        # routes/chat.py 返回响应头之前（最长压住响应头 7 秒，页面什么
-        # 都收不到，像死机），现在挪进流任务里：响应头立刻回，提问在
-        # 上面已经登记过，刷新马上看得到。等待期间流上没有帧：上限
-        # 7 秒小于 15 秒的心跳（sse.py），不会触发心跳，页面靠等待
-        # 气泡保底；摘要行的 first_byte_ms 会把这段等待算进去。
-        # 放在 try 里面：等待期间被停走下面的 CancelledError 分支，
-        # Redis 状态照旧写成 aborted、done 帧照旧发。
+        # 向上游发起新生成请求前，须先等待前序轮次挂起的上游停止任务完成：
+        # FastGPT v2 在新轮次启动时清除停止标记，若前序停止请求晚于新轮次启动送达，
+        # 将导致新轮次被误中止。该等待操作置于后台流式中继任务内而非路由返回响应头之前，
+        # 使 SSE 响应头可立即返回并由前端展示等待占位气泡（等待上限 7 秒低于 15 秒心跳，
+        # 耗时计入日志摘要的 first_byte_ms）。同时置于 try 内，确保等待期若触发停止，
+        # 可正常进入下方 CancelledError 分支更新 aborted 状态并下发 done 事件帧。
         await stopping.wait_for_stop(chat_id)
         async for event in fastgpt.events(chat_id, message, turn_id):
             if isinstance(event, ProgressEvent):
-                # 进度帧：只转发给页面，不算回答正文——不 append_chunk、
-                # 不进 relay.text/bytes_sent，也不动「发过内容没有」的
-                # 失败语义（relay.sent）。心跳和它不冲突：静默期里有
-                # 进度帧入队，sse_stream 那边的 wait_for 自然等不满 15 秒。
+                # 节点进度帧仅透传至前端展示，不计入正文：不写入 Redis 增量文本缓存、
+                # 不累加 relay.text 与 bytes_sent，亦不改变 relay.sent 状态。
+                # 进度帧入队可自然刷新 sse_stream 的等待计时器，无需额外抑制空闲心跳。
                 relay.progress += 1
                 outgoing = framing.progress_chunk(event)
                 logger.debug("下发 SSE 进度帧 %s", outgoing.removesuffix("\n\n"))
@@ -57,29 +52,26 @@ async def relay_turn(
                 continue
 
             await reply_store.mark_finished(chat_id)
-            # 结局确定：done 帧说 completed。done 帧是即时判断，库是
-            # 最终事实（见 sse_stream 的 docstring）。
+            # 轮次正常结束，标记 done 帧终态为 completed（边界说明见 sse_stream）。
             relay.done_status = COMPLETED
             logger.debug("下发 SSE 帧 %s", framing.DONE_FRAME)
             await relay.queue.put(framing.DONE_FRAME)
             relay.sent = True
             break
         else:
-            # 上游没发 [DONE] 就把流走完：算上游失败，done 帧照实说。
+            # 上游响应流未发送 [DONE] 即提前关闭，判定为上游异常并在 done 帧中报告。
             relay.failed = True
             relay.done_status = FAILED
             relay.done_reason = "upstream"
     except asyncio.CancelledError:
-        # 用户按了停止。状态在这里写：任务被中止时它确实还在写，
-        # 页面轮询 /partial 时就能看到 aborted。
+        # 用户主动中止当前轮次：在此处将状态更新为 aborted 并继续重抛 CancelledError。
         logger.info("轮次已中止 chat_id=%s", chat_id)
         relay.status = ABORTED
         relay.done_status = ABORTED
         relay.done_reason = "stop"
-        # 停止端点在中止这个任务之前已经叫停了上游，摘要行照实记。
+        # 中止端点在取消当前任务前已向上游发起停止请求，此处同步标记供日志摘要记录。
         relay.stop_sent = True
-        # 这里可以放心地 await Redis：取消已经投递过了，这次写入带着
-        # 短超时，写完仍把 CancelledError 原样抛上去，停止的语义不变。
+        # 当前取消异常已被捕获，此处可安全 await 带短超时的 Redis 更新，随后原样重抛。
         await reply_store.mark_aborted(chat_id)
         raise
     except FastGPTError:
@@ -92,7 +84,7 @@ async def relay_turn(
         relay.done_status = FAILED
         relay.done_reason = "internal"
     finally:
-        # 写失败状态期间收到的取消先记在这里，收尾走完再原样抛出去。
+        # 暂存写入失败状态期间可能收到的二次取消异常，待全部收尾步骤完成后再重新抛出。
         cleanup_cancel: asyncio.CancelledError | None = None
         try:
             if relay.failed:
@@ -102,36 +94,33 @@ async def relay_turn(
                     else:
                         await reply_store.discard_reply(chat_id)
                 except asyncio.CancelledError as exc:
-                    # 写失败状态时任务又被取消了一次。不能让它穿透、
-                    # 跳过后面的叫停和写库收尾：那样 Redis 里的状态键
-                    # 会停在「还在写」，直到 600 秒后自然过期，这期间
-                    # 新一轮请求都被 409 拒掉。先把取消记下来，收尾
-                    # 照常走完，最后再抛出去（不吞取消的语义）。
+                    # 写失败状态时再收取消信号：先暂存异常，继续完成队列关闭、上游停止与
+                    # 数据库写入收尾，防 Redis 状态键滞留在 streaming 致后续请求在 TTL
+                    # 到期前持续返回 409；收尾结束后在末尾原样重抛取消异常。
                     logger.info(
                         "记录失败状态期间收到二次取消信号 chat_id=%s，继续完成收尾",
                         chat_id,
                     )
                     cleanup_cancel = exc
         finally:
-            # 不能 await：任务被取消时再 await 会让取消丢失。
+            # 使用非阻塞的 put_nowait 写入结束哨兵，避免在取消上下文中再次触发 await。
             relay.queue.put_nowait(None)
-        # 失败以后也要叫上游收手。v2 不看连接断没断，不叫停的话
-        # 上游会把这一轮写完：token 被无谓消耗，那条记录还会晚到我们的历史里。
-        # 放在结束流以后叫：页面不用等这次调用。
-        # 这次要等它完成：那时候上游可能正忙，请求过去得慢一些。
+        # 流式读取异常后同样需通知上游停止：FastGPT v2 不因下游断连而终止工作流，
+        # 若不显式发送停止请求，上游将继续执行并消耗配额，同时向历史写入延迟生成的回复。
+        # 置于结束哨兵之后以避免阻塞流关闭，并设 wait=True 确保后续新轮次等待完成。
         if relay.failed:
             relay.stop_sent = True
             stopping.ask_upstream_to_stop(chat_id, wait=True)
-        # 这一轮结束以后写进我们自己的表。
+        # 启动独立后台任务将本轮终态与回复文本持久化至本地数据库。
         settle_round(chat_id, turn_id, relay, fastgpt)
         if cleanup_cancel is not None:
             raise cleanup_cancel
 
 
 def record_stopped_round(session_id: UUID, turn_id: UUID, question: str) -> bool:
-    """这一轮在开始之前就被按了停止：提问记下来，状态是 aborted。
+    """记录在向上游发起请求前即已被中止的轮次：写入用户提问并将终态设为 aborted。
 
-    返回是否写进数据库，摘要行用。
+    返回提问与终态记录是否均成功持久化写入数据库，供日志摘要行使用。
     """
     started = chat_log.begin_round(session_id, turn_id, question)
     finished = chat_log.finish_round(session_id, turn_id, "", ABORTED)
@@ -144,10 +133,9 @@ def settle_round(
     relay: Relay,
     fastgpt: FastGPT,
 ) -> None:
-    """这一轮结束以后写进我们自己的表。
+    """创建独立后台任务将本轮最终状态与回复文本持久化写入本地 message 表。
 
-    放在单独的任务里：这一轮的任务可能正被取消（用户按了停止），
-    在它里面 await 写进数据库会写不成。
+    使用独立任务执行持久化收尾，避免因当前流式中继任务正处于取消状态而导致异步清理与数据库写入中断。
     """
     outcome: TurnStatus = FAILED if relay.failed else relay.status
     task = asyncio.create_task(
@@ -164,32 +152,27 @@ async def _write_round_end(
     outcome: TurnStatus,
     fastgpt: FastGPT,
 ) -> None:
-    """这一轮结束以后写进我们自己的表。
+    """执行轮次结束后的归档状态核对、数据库持久化写入及结构化日志摘要输出。
 
-    分工（2026-11-05 维护者决定）：页面的即时语义由流里的 done 帧负责
-    ——done 帧是即时判断，在这个函数跑起来之前就已经发出去了，不等待
-    也不回改。下面「失败后与上游核对并修正」的逻辑保留，但降级为归档核对：
-    只修数据库里的存档文本和状态（页面刷新以后走 /messages 看到的语义），
-    不再影响任何页面即时语义。
+    即时提示与持久化归档职责边界：客户端流式阶段的即时终态由 SSE done 事件帧负责，
+    该帧在本后台任务执行前已随流下发且不作回改。下方针对 FAILED 轮次的上游历史核对仅用于
+    数据库归档修正（供客户端后续刷新或加载 /messages 时展示完整记录），不影响实时流。
     """
     text = relay.text
     if outcome == FAILED:
-        # 归档核对：失败以后上游可能已经把答案写完了（我们的 [DONE]
-        # 丢了）。叫停已经发出去了，等它完成，再按编号核对一次上游。
-        # 核对的结果只写进数据库，不进页面。
+        # 归档状态核对：当流中途断开（如未收到 [DONE]）时，上游可能已完成完整回复写入；
+        # 等待前序发出的上游停止任务结束后，绕过缓存按轮次编号查询一次上游历史记录。
         await stopping.wait_for_stop(chat_id)
         answer = await _upstream_answer(chat_id, turn_id, fastgpt)
         if answer is not None and answer.startswith(text):
-            # 上游那份从我们收到的那段接着往下写：这一轮实际上写完了，
-            # 断的是我们的 [DONE]。存档用上游那份，数据库里状态改成写完了
-            # （done 帧已经说过的 failed 不回改）。
+            # 上游已保存以已接收前缀开头的完整回复，说明仅下游流传输在收尾阶段中断；
+            # 使用上游完整文本更新本地归档并将数据库状态修正为 completed。
             text = answer
             outcome = COMPLETED
     written = await asyncio.to_thread(
         chat_log.finish_round, chat_id, UUID(turn_id), text, outcome
     )
-    # 这一轮到此结束：输出一行结构化摘要。只在这里输出一次——上面的核对
-    # 也在这个函数里，不会在重试或核对路径上重复输出。
+    # 轮次收尾完毕，单点输出一行结构化 turn_summary 摘要日志（不随归档核对重复输出）。
     log_turn_summary(
         turn_id=turn_id,
         chat_id=chat_id,
@@ -219,13 +202,12 @@ def log_turn_summary(
     progress_events: int,
     done_status: str | None,
 ) -> None:
-    """每轮一行的结构化摘要：键值对形式，方便 grep。
+    """输出每轮单行的键值对格式结构化摘要日志，便于按字段检索统计。
 
-    outcome 用 turn_status 的状态词（completed/failed/aborted）；first_byte_ms
-    是从开始到首个内容帧的毫秒数，一个内容帧都没有就是 "-"；
-    progress_events 是这一轮转发给页面的进度帧数；done_status 是流里
-    done 帧告知页面的结局（即时判断），和 outcome（数据库里的最终事实）
-    可能不同：失败后与上游核对并修正可能改成 completed，done 帧不回改。
+    outcome 取值为 turn_status 定义的状态常量（completed / failed / aborted）；
+    first_byte_ms 为请求开始至收到首个正文内容帧的耗时毫秒数，未产出正文时记为 "-"；
+    progress_events 为向前端转发的节点进度帧数；done_status 为 SSE done 帧下发的
+    即时终态，当归档核对将异常断流修正为 completed 时可能与数据库最终状态 outcome 不同。
     """
     duration_ms = int((time.monotonic() - started_at) * 1000)
     first_byte_ms = (
@@ -256,7 +238,7 @@ async def _upstream_answer(
     turn_id: str,
     fastgpt: FastGPT,
 ) -> str | None:
-    """上游那一轮最后写出来的话。没有就是没有。"""
+    """绕过缓存查询上游历史中指定轮次的助手回复正文；未命中或请求失败时返回 None。"""
     try:
         records = await history.session_records(chat_id, fastgpt, cached=False)
     except FastGPTError:

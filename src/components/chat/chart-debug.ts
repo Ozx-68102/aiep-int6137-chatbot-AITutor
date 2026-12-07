@@ -1,20 +1,19 @@
 /**
- * 图表渲染的排查输出。
+ * ECharts 图表解析与渲染异常的前端控制台诊断输出。
  *
- * 开关只由这里的常量决定，构建时写进 dist，浏览器里改不了：为真时问题用
- * console.error 输出，为假用 console.warn。要切换就改这一行再重新构建。
+ * 输出级别由编译期常量 CHART_DEBUG 控制：设为 true 时使用 console.error 输出，
+ * 设为 false 时使用 console.warn 输出。
  *
- * TODO: 现在只往浏览器控制台输出。前端没有往 logs/ 写文件的通道，要做就得新增
- * 后端接口，期末前先不做；正式上线前再决定要不要接服务端日志。
+ * TODO: 当前仅输出至浏览器控制台；后续如需持久化收集前端图表渲染异常，需配合新增服务端日志上报接口。
  */
 export const CHART_DEBUG = false;
 
-/** 同一条消息、同一个原因只输出一次：组件每次重渲染都会再走一遍，不去重会刷屏。 */
+/** 已上报异常键集合：同一消息内相同原因的异常仅打印一次，避免组件重渲染时重复输出。 */
 const reported = new Set<string>();
 
 /**
- * 记一条图表问题。reason 只写原因和大小，不带配置原文（里面可能是学生的题目）。
- * 前缀 [frontend] 标明这是前端的问题，和后端日志分开认。
+ * 在控制台记录单条图表异常。reason 仅包含失败原因与尺寸信息，不携带配置原文；
+ * 统一附带 [frontend] 前缀以便与服务端日志区分。
  */
 export function reportChartIssue(key: string, reason: string, error?: unknown): void {
   const id = `${key}\u0000${reason}`;

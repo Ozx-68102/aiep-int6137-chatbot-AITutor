@@ -4,12 +4,11 @@ import type {Locale} from '../type/locale.ts';
 import {visibleText} from './text.ts';
 
 /**
- * 轮次问答的消息变换：全部是纯函数，消息数组进、新数组（或查找结果）出，
- * 不碰任何组件状态。写回会话状态由调用方（use-turn-engine、use-reply-recovery）
- * 包一层 updateSession 完成。这些函数从 use-turn-engine.ts 拆出来，逻辑原样保留。
+ * 对话轮次消息列表的纯函数变换工具：输入原消息数组并返回更新后的新数组（或查询结果），
+ * 不直接读写 React 组件状态；会话状态的更新由调用方（use-turn-engine、use-reply-recovery）通过 updateSession 完成。
  */
 
-/** 把流式增量拼进气泡文本；拼完还没有可见文字时 waiting 保持为真。 */
+/** 将流式文本增量追加到目标消息末尾；追加后若仍无可见正文，waiting 保持为 true。 */
 export function applyStreamText(messages: Message[], messageId: string, chunk: string): Message[] {
   return messages.map((message) => {
     if (message.id !== messageId) {
@@ -21,8 +20,8 @@ export function applyStreamText(messages: Message[], messageId: string, chunk: s
 }
 
 /**
- * 把服务器问回来的半截文字写进气泡。没有任何可改的地方时返回原数组
- * （同一份引用），调用方据此保持 session 对象不变。
+ * 将服务端返回的增量回复快照写入目标助手消息气泡；若无内容变化则返回原数组引用，
+ * 使调用方跳过不必要的状态更新。
  */
 export function applyPartialText(
   messages: Message[],
@@ -33,16 +32,15 @@ export function applyPartialText(
 ): Message[] {
   let index = messages.findIndex((message) => message.turnId === turnId);
   if (index === -1 && fallbackKey !== '') {
-    // 按轮次编号找不到气泡：用消息 id 保底，只认还在等待中的那条。
+    // 未能按 turnId 匹配到消息时，使用 fallbackKey 按消息 ID 回退匹配仍处于 waiting 状态的气泡。
     index = messages.findIndex((message) => message.id === fallbackKey && message.waiting === true);
   }
   if (index === -1) {
     if (turnId === '') {
-      // 没有轮次编号、保底也没找到：不补气泡，等下一个周期。
+      // turnId 为空且备选键回退匹配亦未命中时，暂不追加新气泡，等待下一轮询周期。
       return messages;
     }
-    // 这一轮还没进到页面里（比如刚刷新完），先补一个气泡。
-    // 走到这里的一定是「还在写」的 partial（接口 200 只回 streaming）。
+    // 本地消息列表中尚无该轮次记录时，追加一条助手回复消息（partial 接口返回 200 时固定处于 streaming 状态）。
     const message: Message = {
       id: turnId,
       role: 'assistant',
@@ -55,7 +53,7 @@ export function applyPartialText(
   }
   const message = messages[index];
   if (message === undefined) {
-    // index 来自 findIndex 且已排除 -1，元素必然存在，这里只是类型上的保底处理
+    // index 来自 findIndex 且已排除 -1，此处仅用于满足 TypeScript 的下标访问空值类型收窄。
     return messages;
   }
   if (!partial.text.startsWith(message.text)) {
@@ -67,21 +65,20 @@ export function applyPartialText(
   return next;
 }
 
-/** 把这一轮的回答气泡去掉，提问留着。 */
+/** 移除指定轮次的助手回复消息，保留用户提问消息。 */
 export function removeTurnAnswer(messages: Message[], turnId: string): Message[] {
   return messages.filter((message) => !(message.turnId === turnId && message.role === 'assistant'));
 }
 
-/** 把这一轮的提问和气泡一起去掉（这一轮根本没发出去）。 */
+/** 移除指定轮次的用户提问与助手回复消息（用于请求未在服务端生效时的回滚）。 */
 export function removeTurn(messages: Message[], turnId: string): Message[] {
   return messages.filter((message) => message.turnId !== turnId);
 }
 
 /**
- * 把这一轮的回答标成失败/被停：脚注里的常驻状态提示和重试按钮由消息
- * 自身的标志驱动（docs/MESSAGE_ACTIONS.md），实时流程里就打上标记，不只靠
- * 刷新后的服务器标志。waiting 一并清掉，零文字的轮次不再显示三个点；
- * 气泡不去掉——没有文字时只渲染脚注。
+ * 将指定轮次的助手回复标记为失败（failed）或已中止（aborted）：气泡下方的状态提示与重试按钮
+ * 由消息对象的标志位驱动（见 docs/MESSAGE_ACTIONS.md），在实时流结束时立即写入本地状态。
+ * 同时将 waiting 置为 false 以结束等待动画；即使回复正文为空也保留该消息节点以渲染状态脚注。
  */
 export function markTurnStatus(
   messages: Message[],
@@ -97,8 +94,8 @@ export function markTurnStatus(
 }
 
 /**
- * 发送没成功：把这一轮恢复成重发之前的样子（提问文字、回答、状态标志都在内）。
- * snapshot 为空时由调用方直接不调用（连 updateSession 都不触发），这里只管拼接。
+ * 重发或编辑重发失败时，将指定轮次恢复为操作前的消息快照（含原提问文本、回复内容及状态标志）。
+ * snapshot 为空时调用方直接跳过，本函数仅负责按原位置替换消息切片。
  */
 export function restoreTurn(
   messages: Message[],
@@ -113,11 +110,10 @@ export function restoreTurn(
 }
 
 /**
- * 某一轮问的是什么。
+ * 查找指定轮次对应的用户提问文本。
  *
- * 先按轮次编号认提问那条。提问不一定带这一轮的编号：刷新以后看到的
- * 提问是上游的记录，上游不知道我们的编号。那就按位置找 —— 这一轮的
- * 回答前面最近的一条提问。
+ * 优先按 turnId 匹配用户消息；页面刷新后从上游历史记录加载的用户消息可能不携带本地 turnId，
+ * 此时回退为按消息顺序向前查找紧邻该轮助手回复的上一条用户消息。
  */
 export function questionOfTurn(messages: Message[], turnId: string): string | null {
   const own = messages.find((message) => message.role === 'user' && message.turnId === turnId);

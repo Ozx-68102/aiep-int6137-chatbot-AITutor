@@ -1,8 +1,8 @@
-"""给 message 加 feedback 列。
+"""为 message 表新增 feedback 列。
 
-助手回答的点赞/点踩（good / bad）在送达上游后同步记进本地 message 表，
-读取会话消息时直接从本地表带回，刷新页面和切换会话不丢失评价状态。
-存量行与提问行保持空值。
+用户对助手回复提交的点赞或点踩评价（good / bad）在同步至上游 FastGPT 后写入
+本地 message 表；读取会话历史时直接从本地表返回该字段，确保刷新页面或切换会话后
+保留评价状态。存量消息记录与用户提问行保持为空值。
 
 Revision ID: 0003
 Revises: 0002
@@ -20,8 +20,8 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    # IF NOT EXISTS：create_all 引导出来的新数据库已经有这一列，两条路谁先跑
-    # 都不冲突（规矩见 server/AGENTS.md 的「迁移」一节）。
+    # 使用 IF NOT EXISTS 保证幂等：由 create_all 初始化的新库已包含该列，
+    # 与 Alembic 迁移按任意顺序执行均不会冲突（详见 server/AGENTS.md「迁移」一节）。
     op.execute("ALTER TABLE message ADD COLUMN IF NOT EXISTS feedback varchar(8)")
 
 

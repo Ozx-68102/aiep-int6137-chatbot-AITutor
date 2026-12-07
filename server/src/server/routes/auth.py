@@ -57,14 +57,13 @@ _NEW_PASSWORD_MISMATCH = "两次输入的新密码不一致"
 async def login(
     body: LoginRequest, request: Request, response: Response
 ) -> LoginResponse:
-    # 人机验证在最前：没过 Turnstile 的尝试不碰锁定状态、数据库和 argon2，
-    # 也不计入失败计数（门槛本体见 server/turnstile.py 的模块说明）。
+    # 前置执行 Turnstile 人机验证：未通过校验的请求不访问限流缓存、数据库或 Argon2，
+    # 亦不计入登录失败次数（校验逻辑见 server/turnstile.py）。
     await ensure_human(body.turnstile_response, ACTION_LOGIN, request)
-    # 先查锁定再进验证：锁定期间连密码哈希都不碰（argon2 是 CPU 活）。
+    # 在执行高开销的 Argon2 密码校验前先行检查限流锁定状态。
     await raise_if_login_locked(body.username, request)
-    # 端点从同步 def 改成 async def：限流计数要 await 异步 Redis 客户端。
-    # 原来「整个端点跑线程池」的用意不变——数据库和 argon2 仍是同步的
-    # CPU/IO 活，打包丢进线程里跑（_login_account_row），不堵事件循环。
+    # 端点采用 async def 以支持异步等待 Redis 限流操作；同步的数据库查询与 Argon2
+    # 哈希校验封装在 _login_account_row 中交由线程池执行，避免阻塞事件循环。
     try:
         result, token = await asyncio.to_thread(
             _login_account_row, body.username, body.password
@@ -73,8 +72,8 @@ async def login(
         await register_login_failure(exc, body.username, request)
         raise
 
-    # 登录成功清账号维度的计数；IP 维度的让它自然过期：同一个 IP 上还有别的
-    # 账号在正常登录，它们的计数不该跟着被清掉（跟修改密码端点同款语义）。
+    # 登录成功后仅清除该账号维度的失败计数；来源 IP 维度的计数保留至窗口自然过期，
+    # 避免清空共享同一公网 IP 下其他账号已累积的失败计数（与修改密码端点一致）。
     await clear_failures(RATELIMIT_ACCOUNT_SCOPE, login_account_key(body.username))
     set_cookie(response, COOKIE_NAME, token)
     return result
@@ -84,13 +83,12 @@ async def login(
 async def admin_login(
     body: LoginRequest, request: Request, response: Response
 ) -> AdminLoginResponse:
-    """控制台那一边：只认 role 是 admin 的账号，发 admin_login cookie。
+    """管理员控制台登录端点：仅允许 admin 角色账号登录，并签发 admin_login cookie。
 
-    跟 /api/login 同一条规矩：先验密码再看 role，密码不对一律回
-    「用户名或密码不正确」；限流也是同一套。控制台界面是后面那批活，
-    接口先立起来。
+    认证与限流策略与 /api/login 保持一致：先校验密码再检查账号角色，
+    账号不存在或密码错误统一返回「用户名或密码不正确」。
     """
-    # 人机验证在最前，与 /api/login 同一道门槛：不过就不碰锁定和数据库。
+    # 前置执行 Turnstile 人机验证，未通过校验时不查询限流状态或访问数据库。
     await ensure_human(body.turnstile_response, ACTION_ADMIN_LOGIN, request)
     await raise_if_login_locked(body.username, request)
     try:
@@ -107,12 +105,13 @@ async def admin_login(
 
 
 def _logout_response(cookie_name: str, cookie_value: str | None) -> Response:
-    """退出的共用本体：吊销令牌；吊不掉按会话过期回 401，吊掉了回 204。"""
+    """退出登录共用实现：吊销当前登录令牌；未命中或已过期返回 401，成功返回 204。"""
     with db_session() as session:
         if not revoke_login_token(session, cookie_value):
             content: dict[str, str] = {"detail": LOGIN_REQUIRED}
             if cookie_value:
-                # 令牌已死时的退出也是会话过期语义：带 reason；匿名请求维持现状。
+                # 携带已失效令牌退出属于会话过期语义，附带 reason=expired；
+                # 未携带 cookie 的匿名请求不附带该字段。
                 content["reason"] = REASON_EXPIRED
             result = JSONResponse(
                 status_code=status.HTTP_401_UNAUTHORIZED, content=content
@@ -129,7 +128,7 @@ def _logout_response(cookie_name: str, cookie_value: str | None) -> Response:
 def admin_logout(
     admin_cookie: Annotated[str | None, Cookie(alias=ADMIN_COOKIE_NAME)] = None,
 ) -> Response:
-    """控制台退出：镜像 /api/logout，只是 cookie 换成 admin_login。"""
+    """管理员控制台退出登录：复用通用退出逻辑并清除 admin_login cookie。"""
     return _logout_response(ADMIN_COOKIE_NAME, admin_cookie)
 
 
@@ -147,29 +146,27 @@ async def change_password(
     login_cookie: Annotated[str | None, Cookie(alias=COOKIE_NAME)] = None,
     admin_cookie: Annotated[str | None, Cookie(alias=ADMIN_COOKIE_NAME)] = None,
 ) -> Response:
-    """改密码：验旧密码、写新哈希，把这个账号的登录全部强制下线。
+    """自助修改密码：校验旧密码、写入新密码哈希，并吊销该账号名下的全部活跃登录令牌。
 
-    argon2 是 CPU 活：端点改成 async def 之后，验证、哈希与数据库读写
-    仍全部丢进线程里跑（_password_snapshot / verify_password /
-    _apply_password_change），不堵事件循环；限流计数走异步 Redis，
-    直接 await。请求体里有密码，日志只记账号 id。
-    管理员改自己的密码也走这里：聊天页和控制台共用这一个端点。
+    数据库读写与 Argon2 密码校验、哈希计算均通过 asyncio.to_thread 在线程池中执行，
+    避免阻塞异步事件循环；失败次数限流通过异步 Redis 客户端执行。请求体包含明文密码，
+    日志仅记录账号 ID。聊天端与管理员控制台共用本端点完成密码修改。
     """
     client = request.client
     client_ip = client.host if client else "unknown"
 
-    # 第一步（线程）：从两边 cookie 里认出账号，带出 id、用户名、role 和旧哈希。
+    # 第一步（线程池）：根据两侧 cookie 识别当前账号，提取主键、用户名、角色与旧哈希。
     account_id, username, role, password_hash = await asyncio.to_thread(
         _password_snapshot, login_cookie, admin_cookie
     )
 
-    # 锁定期间不做验证：不然锁形同虚设，攻击者还能拿这个接口继续试旧密码。
+    # 处于限流锁定窗口内时直接拒绝请求，防止在锁定期间继续尝试爆破旧密码。
     if await is_locked(RATELIMIT_ACCOUNT_SCOPE, account_id) or await is_locked(
         RATELIMIT_IP_SCOPE, client_ip
     ):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, RATE_LIMITED)
 
-    # 验旧密码（argon2，CPU 活）同样丢线程。错了就两个维度各记一次失败。
+    # 在线程池中校验旧密码哈希；若不匹配则在账号与来源 IP 两个维度分别累加失败计数。
     verified = await asyncio.to_thread(
         verify_password, password_hash, body.old_password
     )
@@ -189,25 +186,21 @@ async def change_password(
     if policy_error is not None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, policy_error)
 
-    # 写哈希和吊销令牌在同一个事务里（_apply_password_change）：不留
-    # 「密码改了、旧令牌还活着」的间隙。所有设备都强制下线，含当前这一台，重新登录。
+    # 更新密码哈希与吊销全部登录令牌在同一数据库事务内提交（_apply_password_change），
+    # 确保密码变更后所有已登录设备（含当前设备）的旧令牌同步失效并需重新登录。
     revoked_id = await asyncio.to_thread(
         _apply_password_change, login_cookie, admin_cookie, body.new_password
     )
-    # 事务提交后给这个账号的所有页面推一帧「登录态没了」，reason 是
-    # password_changed。刚修改完密码的这个页面自己也会收到——有意为之：
-    # 服务器不区分「谁触发的」，推给该账号的全部连接；怎么表现（触发页
-    # 明知自己改了密码，可以表现得更轻）由前端自己决定。放在 to_thread
-    # 返回之后：事务已提交，且回到事件循环线程（publish 任何线程调都
-    # 安全，见 pushbus.py）。
+    # 事务提交后向该账号的所有 SSE 连接广播登录态失效事件（reason=password_changed）。
+    # 服务端不区分触发改密的当前标签页与其他标签页，统一向该账号的全部订阅连接下发通知，
+    # 由前端按上下文处理提示。发布调用置于 to_thread 返回之后，确保事务已提交。
     pushbus.publish(revoked_id, {"reason": pushbus.REASON_PASSWORD_CHANGED})
 
-    # 只清账号维度的计数；IP 维度的让它自然过期：同一个 IP 上还有别的账号在
-    # 正常修改密码，它们的计数不该跟着被清掉。
+    # 仅清除该账号维度的失败计数；IP 维度计数保留至自然过期，不影响同 IP 其他账号。
     await clear_failures(RATELIMIT_ACCOUNT_SCOPE, account_id)
     logger.info("密码已修改 %s", account_id)
     result = Response(status_code=status.HTTP_204_NO_CONTENT)
-    # 令牌已经全吊销：两个 cookie 都清掉，不管这次是从哪一边来的。
+    # 全部令牌均已吊销，同时清除聊天端与控制台两侧的登录 cookie。
     clear_cookie(result, COOKIE_NAME)
     clear_cookie(result, ADMIN_COOKIE_NAME)
     return result
@@ -216,11 +209,10 @@ async def change_password(
 def _password_snapshot(
     login_cookie: str | None, admin_cookie: str | None
 ) -> tuple[str, str, str, str]:
-    """修改密码第一步（线程里）：从两边 cookie 里认出账号，带出验证要用的信息。
+    """修改密码前置读取（线程池）：根据两侧 cookie 识别当前账号并读取校验所需字段。
 
-    返回 (账号 id, 用户名, role, 旧密码哈希)。这一步只读不写：中间的
-    锁定检查（异步 Redis）没法在同步线程里 await，所以认出账号就出来，
-    真正写进数据库的事务在 _apply_password_change 里。
+    返回 (账号 ID, 用户名, 角色, 当前密码哈希)。本步骤仅执行只读查询：后续限流锁定检查
+    需在事件循环中异步访问 Redis，实际写入事务放在 _apply_password_change 中执行。
     """
     with db_session() as session:
         account = password_account(session, login_cookie, admin_cookie)
@@ -232,31 +224,29 @@ def _apply_password_change(
     admin_cookie: str | None,
     new_password: str,
 ) -> UUID:
-    """修改密码最后一步（线程里）：写新哈希、吊销全部令牌，同一个事务。
+    """修改密码提交事务（线程池）：在同一事务内写入新哈希、清除强制改密标记并吊销令牌。
 
-    重新按 cookie 认一遍账号：中途账号被删或令牌被吊销的话，
-    password_account 会按会话过期语义报错，不会写到不该写的账号上。
-    返回被强制下线账号的 id，调用方在事务提交后拿它推送（在事务里推，可能
-    推出去了事务却没提交）。
+    提交前再次通过 cookie 校验账号状态，若账号已删或令牌已吊销则按会话过期报错。
+    返回账号主键，供调用方在事务成功提交后触发事件推送。
     """
     with db_session() as session:
         account = password_account(session, login_cookie, admin_cookie)
         account.password_hash = hash_password(new_password)
-        # 密码已经改成自己的了，「必须修改密码」的标记就地清掉，同一个事务。
+        # 用户已完成自助密码修改，在同一事务内清除 must_change_password 标记。
         account.must_change_password = False
         session.execute(delete(LoginToken).where(LoginToken.account_id == account.id))
-        # 值在会话里就取好：db_session 退出时提交，ORM 对象随后过期。
+        # 在数据库会话关闭前提取主键返回。
         return account.id
 
 
 def _login_account_row(username: str, password: str) -> tuple[LoginResponse, str]:
-    """登录的线程那半：开会话、验密码、发令牌（数据库 + argon2）。"""
+    """聊天端登录同步逻辑（运行于线程池）：开启数据库会话、校验密码并签发登录令牌。"""
     with db_session() as session:
         return _login_account(session, username, password)
 
 
 def _admin_login_row(username: str, password: str) -> tuple[str, str]:
-    """控制台登录的线程那半：开会话、验密码和 role、发令牌。"""
+    """控制台登录同步逻辑（运行于线程池）：开启数据库会话、校验密码与角色并签发登录令牌。"""
     with db_session() as session:
         account = verified_account(session, username, password)
         require_role(account, ROLE_ADMIN)
@@ -280,7 +270,7 @@ def _login_account(
     result = LoginResponse(
         locale=language.locale,
         sessions=session_items(session, account),
-        # 账号行本来就查出来了，标记直接带上：前端靠它决定要不要先修改密码。
+        # 返回当前账号的强制改密状态，供前端判断是否需要先进入修改密码流程。
         must_change_password=account.must_change_password,
     )
     return result, token

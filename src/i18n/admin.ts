@@ -1,6 +1,6 @@
 import type {Locale} from '../type/locale.ts';
 
-/** 管理员控制台词条：账号列表、角色、重置密码、改自己的密码。 */
+/** 管理员控制台词条：账号列表、角色、重置密码与修改当前账号密码。 */
 const zhCN = {
   adminConsole: '管理员控制台',
   role: '角色',

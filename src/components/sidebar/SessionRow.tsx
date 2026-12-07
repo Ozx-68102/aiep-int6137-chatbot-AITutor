@@ -14,7 +14,7 @@ import {type Locale} from '../../type/locale.ts';
 import {ConfirmDelete} from './ConfirmDelete.tsx';
 import {RenameSession} from './RenameSession.tsx';
 
-/** 二级菜单挂载在 body 上，位置按视口算。 */
+/** 操作菜单通过 Portal 挂载至 document.body，按触发按钮的视口坐标计算定位。 */
 function menuPointFor(button: HTMLButtonElement): {top: number; right: number} {
   const rect = button.getBoundingClientRect();
   return {
@@ -52,7 +52,7 @@ export function SessionRow({
   const [dialogError, setDialogError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  // 之前是否打开过：关闭时据此决定要不要把焦点还给触发按钮（LanguageMenu 同款语义）。
+  // 记录菜单先前是否处于展开状态，关闭时据此判断是否将焦点归还触发按钮（与 LanguageMenu 一致）。
   const wasOpenRef = useRef(false);
 
   function menuItems(): HTMLButtonElement[] {
@@ -107,9 +107,9 @@ export function SessionRow({
     };
   }, [menuOpen]);
 
-  // 打开即把焦点挪进菜单（第一项），关闭把焦点还给触发按钮——role="menu"
-  // 的语义向读屏用户承诺了这些行为。点重命名/删除时弹窗会先抢走焦点，
-  // 那时焦点既不在 body 也不在菜单里，下面的守卫保证不抢回来。
+  // 遵循 ARIA role="menu" 的焦点管理约定：展开时将焦点移入首个菜单项，关闭时归还给触发按钮。
+  // 若用户点击重命名或删除打开了模态弹窗，焦点已移入新弹窗（既不在 body 也不在菜单内），
+  // 下方的条件判断会保留新弹窗中的焦点而不将其移回触发按钮。
   useEffect(() => {
     if (menuOpen) {
       wasOpenRef.current = true;
@@ -124,8 +124,8 @@ export function SessionRow({
       return;
     }
     wasOpenRef.current = false;
-    // 浮层转入 inert 时浏览器会把焦点丢回 body：只在那时（或焦点还留在
-    // 菜单里时）接管；点外部按钮关闭的场景，焦点已在点击目标上，不抢。
+    // 浮层设为 inert 时浏览器可能将焦点重置回 body：仅在焦点落回 body 或仍停留在菜单内部时
+    // 将焦点移回触发按钮；点击外部其他控件关闭菜单时保留目标控件上的焦点。
     const active = document.activeElement;
     if (
       active === null ||
@@ -136,8 +136,7 @@ export function SessionRow({
     }
   }, [menuOpen]);
 
-  // 方向键导航：上/下循环移动，Home/End 跳首尾。type-ahead 不做：一共
-  // 只有三项，方向键循环已经够用。
+  // 方向键导航：上下键循环切换菜单项，Home/End 跳转首尾项；菜单仅有三项，无需实现首字母快速跳转。
   function onMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     const items = menuItems();
     if (items.length === 0) {
@@ -272,7 +271,7 @@ export function SessionRow({
           if (saved) {
             setRenameOpen(false);
           } else {
-            // 没成功：弹窗留着，错误就写在弹窗里，别让用户什么都看不到。
+            // 操作失败时保持弹窗打开，并在弹窗内展示错误提示。
             setDialogError(text.actionFailed);
           }
           return saved;

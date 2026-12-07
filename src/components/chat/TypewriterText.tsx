@@ -3,14 +3,12 @@ import {stripMarkCharacters} from './image-marks.ts';
 import {MarkdownText} from './MarkdownText.tsx';
 import {splitMessageBody} from './message-body.ts';
 
-// 周期间隔：决定要求每个周期至少 ~50ms，取 60ms 略高于下限、跟常见刷新率对得上。
-// 按块显示＋节流，不做 rAF 级批处理（渲染批处理两条已搁置，见
-// docs/CHAT_STREAM_PROTOCOL.md「上游整块返回答案」的决定变更记录）。
+// 渐进播放定时器的步进间隔：取 60ms，按固定步长分块推进文本展示并限制重渲染频率
+// （设计依据见 docs/CHAT_STREAM_PROTOCOL.md）。
 const TICK_MS = 60;
 
-// 已经开始播放过的消息 id（模块级）：保证「每条消息只播放一次」跨组件实例成立——
-// 切会话会整棵重挂载 ChatMain，回来时不重播。只存内存，刷新页面即清空：
-// 刷新恢复的回答本来就不播放。
+// 模块级已播放消息 id 集合：确保每条消息在单次页面生命周期内最多播放一次；
+// 切换会话导致 ChatMain 重新挂载后切回时不会重复播放。集合仅保存在内存中，页面刷新后恢复的历史消息直接完整展示。
 const everStarted = new Set<string>();
 
 function prefersReducedMotion(): boolean {
@@ -18,14 +16,12 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
- * 总周期数：先按「目标总时长 = clamp(文本长度 × 15ms, 1s, 3s)」算——短文至少
- * 1 秒（别太快），长文封顶 3 秒（越长字显示得越快，速度自适应）；再按 60ms
- * 一个周期折算出周期数，夹在 [17, 50]。每个周期的字数 = ceil(全文长度 / 周期数)，每个周期按当下
- * 全文重算：上游分块到达、播放中文本变长时，剩余内容仍按原周期数显示完。
+ * 计算渐进播放的总步进次数：目标总时长按 clamp(文本长度 * 15ms, 1000ms, 3000ms) 计算
+ * （短文本不少于 1 秒，长文本上限 3 秒以自适应加快推进速度），再除以 60ms 周期间隔并限制在 [17, 50] 区间内。
+ * 每一步推进的字符数为 ceil(当前全文长度 / 总步进次数)，在每次定时回调中按最新文本长度动态计算，
+ * 以便在上游分块追加文本时仍能在预期步数内完成展示。
  *
- * 周期数封顶 50 就是 MarkdownText 重解析次数的上限（memo 随前缀增长必然失效，
- * 无法避免），累计解析量约等于 25 遍全文，远低于掉帧量级——这是块大小与
- * 节流值的取舍理由。
+ * 总步进次数上限为 50，对应单条消息播放过程中 MarkdownText 重新解析的最大次数，将累计解析开销控制在轻量范围内。
  */
 function tickCount(length: number): number {
   const durationMs = Math.min(3000, Math.max(1000, length * 15));
@@ -33,25 +29,19 @@ function tickCount(length: number): number {
 }
 
 /**
- * 打字机播放：上游答案整块到达后，把「本轮刚收到」的回答渐进播放出来
- * （规则决定记录见 docs/CHAT_STREAM_PROTOCOL.md「上游整块返回答案」）。
+ * 打字机渐进播放组件：在上游完整返回当前轮次回答后，将新到达的回答按时间步进渐进渲染至界面
+ * （协议背景见 docs/CHAT_STREAM_PROTOCOL.md）。
  *
- * 播放只是视觉层：message.text 状态自始是全文，复制按钮、错误边界的降级
- * 文本拿到的都是全文。读屏不逐字：渐进显示部分 aria-hidden，另配一个 sr-only
- * 全文节点，辅助技术一次拿到全文；播放结束两层撤掉，DOM 与现状一致。
+ * 渐进播放仅作用于视觉层：会话状态中的 message.text 始终保存完整文本，复制操作与错误边界降级均直接读取全文。
+ * 播放期间视觉渐进层标记为 aria-hidden，同时挂载一个 sr-only 完整纯文本节点供屏幕阅读器一次性读取；
+ * 播放结束后移除双层包装，恢复为常规单棵 MarkdownText 节点。
  *
- * 图片（2026-11 起）：上游的内嵌图地址是几千字符的 Base64，按字符切出来就是一堆乱码。
- * 所以先由 message-body.ts 把整条回答拆成「播放文本 + 图片列表」——地址换成占位标记，
- * 说明文字留在原位。打字机只播放这段文本，播放长度、速度、进度都不含地址；图片下方的
- * 说明文字是灰色，跟着正文一起打出来；图片本身等全部文字放完才出现。拆分只做一次
- * （useMemo），不随每个播放周期重算。
+ * 内嵌图片与图表处理：内嵌 SVG 图片包含数千字符的 Base64 编码，```echarts 代码块包含完整 JSON 配置，
+ * 均不适合按字符切片展示。组件先通过 message-body.ts（由 useMemo 缓存）将消息拆分为播放文本、图片列表与图表列表，
+ * 将图片地址与图表代码块替换为短占位标记，仅对正文及图片说明文字执行渐进播放；待文字全部播放完毕后再渲染图片与图表。
  *
- * ```echarts 围栏（ECharts 图表）同理：围栏整段换成占位标记，JSON 不进播放文本，
- * 文字放完以后才在原位画图。
- *
- * present 被父层撤下（用户点停止、轮次以断流/中止收场）时立刻全部显示——撤销
- * 直接从 props 派生，不走状态翻转；历史消息、刷新恢复、断线补回的回答根本
- * 不会进 presentIds，天然全部显示。
+ * 当父组件撤销 present 标记（如用户点击停止、连接中断或轮次中止）时，由 props 直接派生退出播放态并立即展示全文；
+ * 历史消息、刷新恢复或断线重连补回的消息不会进入 presentIds，挂载时即完整展示。
  */
 export function TypewriterText({
   id,
@@ -66,43 +56,42 @@ export function TypewriterText({
   chartLabel,
   chartUnavailableLabel,
 }: {
-  /** 消息 id：「每条消息只播放一次」的判定依据。 */
+  /** 消息唯一标识，用于保证单条消息最多渐进播放一次。 */
   id: string;
-  /** 全文。播放中它也可能变长（上游分块到达时的保底处理），每个周期按最新值算块大小。 */
+  /** 消息完整文本；兼容流式分块追加场景，播放期间每次步进均按最新文本长度重新计算步长。 */
   text: string;
-  /** 父层标记：这条消息处在「该播放」期间（轮次引擎的 presentIds）。 */
+  /** 父组件传入的播放许可标记（对应轮次引擎的 presentIds）。 */
   present: boolean;
-  /** 播放结束（放完或取消）：父层据此把 id 移出登记。幂等，重复调用无害。 */
+  /** 播放完成或中止时的幂等回调，通知父组件将当前消息 id 移出播放集合。 */
   onEnd: (id: string) => void;
-  /** 每个周期长高后回调：滚动容器贴底时靠它持续跟随。 */
+  /** 每次步进更新引起内容高度变化后的回调，供处于底部的滚动容器同步跟随。 */
   onReveal: () => void;
   copyLabel: string;
   copiedLabel: string;
-  /** 没有说明文字时图片的替代文字（i18n image）。 */
+  /** 图片无说明文字时的无障碍替代文本（对应 i18n image）。 */
   imageLabel: string;
-  /** 图片没通过校验时的提示（i18n imageUnavailable）。 */
+  /** 图片未通过安全校验时的提示文本（对应 i18n imageUnavailable）。 */
   imageUnavailableLabel: string;
-  /** 配置里没有读屏描述时图表的替代文字（i18n chart）。 */
+  /** 图表配置未包含无障碍描述时的默认替代文本（对应 i18n chart）。 */
   chartLabel: string;
-  /** 图表没通过校验或没画出来时的提示（i18n chartUnavailable）。 */
+  /** 图表配置校验未通过或渲染异常时的提示文本（对应 i18n chartUnavailable）。 */
   chartUnavailableLabel: string;
 }) {
-  // 整条回答只拆一次：图片从这里起就不在播放文本里了（地址不进切片范围）。
-  // text 变长（上游分块、极罕见）时重算，拆出来的图片跟着更新。
+  // 按 text 缓存消息拆分结果，将内嵌图片地址与图表配置排除在渐进切片范围之外；
+  // 若流式分块导致 text 更新则同步重新拆分。
   const body = useMemo(() => splitMessageBody(text), [text]);
 
-  // 只在首渲染判定一次：本轮刚收到、从没播放过、且没开减弱动态效果才开始播放。
-  // 组件重渲染不重跑这个判定，滚动、切标签页回来都不会重播。
-  // 引擎的播放标记和全文在同一批 setState 里生效，挂载时 present 一定已就位；
-  // 万一晚到一帧，下面的移出登记效果会把它收敛成「不播放、直接全部显示」，不追赶落下的帧。
+  // 仅在首次挂载时判定是否启动播放：需同时满足允许播放（present）、未曾播放过且系统未开启减弱动态效果。
+  // 后续重渲染不再重新求值，滚动或切换标签页不会触发重播。
+  // 若挂载后 present 与 running 未对齐，下方的清理 useEffect 会立即调用 onEnd 收敛为完整展示。
   const [running, setRunning] = useState(
     () => present && !everStarted.has(id) && !prefersReducedMotion(),
   );
   const [revealed, setRevealed] = useState(0);
   const revealedRef = useRef(0);
   const timerRef = useRef<number | null>(null);
-  // 异步回调跨渲染拿最新值：统一走 ref 镜像（渲染期间写 ref 是被禁止的）。
-  // 播放长度按「去掉图片地址的播放文本」算，图片地址不参与速度和进度。
+  // 在 useEffect 中将最新状态同步至 ref，供定时器回调跨渲染周期读取（避免渲染期间写 ref）。
+  // 播放总长度基于已剔除图片地址与图表 JSON 的 playText 计算。
   const textRef = useRef(body.playText);
   const onEndRef = useRef(onEnd);
   const onRevealRef = useRef(onReveal);
@@ -112,8 +101,8 @@ export function TypewriterText({
     onRevealRef.current = onReveal;
   });
 
-  // 播放中 = 自己还在跑 且 父层没撤销。撤销（停止/中止/断流）由 present 直接
-  // 派生：present 变 false 的这一帧就全部显示，定时器随效果清理停掉。
+  // 实际播放状态由本地 running 与父组件 present 共同决定：当父组件因停止或断流将 present 置为 false 时，
+  // 当次渲染立即切换为完整展示，定时器随后在 useEffect 清理函数中销毁。
   const presenting = running && present;
 
   function stopTimer() {
@@ -123,9 +112,8 @@ export function TypewriterText({
     }
   }
 
-  // 播放定时器：逐字显示的推进和收尾都在 interval 回调里做（事件驱动的 setState，
-  // 不在效果体内同步 setState）。StrictMode 下效果「跑—清—再跑」：进度在
-  // revealed 状态和 ref 里，重跑只是接着显示，不会从头重播。
+  // 渐进播放定时器：字符切片推进与完成收尾均在 setInterval 回调内执行，不在 useEffect 主体内同步调用 setState。
+  // React StrictMode 开发环境下重新执行挂载与清理时，进度保存在 revealed 状态与 ref 中，可从当前位置继续推进而不重置。
   useEffect(() => {
     if (!presenting) {
       return;
@@ -138,8 +126,7 @@ export function TypewriterText({
       revealedRef.current = next;
       setRevealed(next);
       if (next >= full.length) {
-        // 显示到当前全文末尾就收尾（全部显示、移出登记）。收尾之后文本再变长（上游
-        // 分块、极罕见）直接全部显示，不二次播放——「每条消息只播放一次」优先。
+        // 推进至当前全文末尾后停止定时器并通知父组件移出播放集合；此后若文本仍有追加则直接完整展示，不再二次启动播放。
         stopTimer();
         setRunning(false);
         onEndRef.current(id);
@@ -150,8 +137,8 @@ export function TypewriterText({
     };
   }, [presenting, id]);
 
-  // 图片冒出来那一帧也长高了：跟每个周期一样通知滚动容器。用 ref 转一层，
-  // 保证传给 MarkdownText 的回调引用稳定（它在 useMemo 的依赖里，换引用会让组件表重建）。
+  // 图片或图表渲染完成引起高度变化时同样通知滚动容器跟随；通过 ref 保持传给 MarkdownText 的回调引用稳定，
+  // 避免 MarkdownText 内部的 useMemo 组件映射表因函数引用变化而重复构建。
   const onRevealLatest = useRef(onReveal);
   useEffect(() => {
     onRevealLatest.current = onReveal;
@@ -160,7 +147,7 @@ export function TypewriterText({
     onRevealLatest.current();
   }, []);
 
-  // 每个周期长高：通知滚动容器贴底跟随（消息数组不变，外面的滚动效果指望不上）。
+  // 每次步进更新高度后通知外层滚动容器保持底部跟随（此时外层消息列表引用未变，外层 useEffect 不会触发）。
   useEffect(() => {
     if (!presenting) {
       return;
@@ -168,9 +155,8 @@ export function TypewriterText({
     onRevealRef.current();
   }, [revealed, presenting]);
 
-  // 登记着却没在播放的几种情况统一移出登记，别让 id 留在引擎的集合里：
-  // 播放过一半切走再回来（真重挂载）、减弱动态效果的用户、刚收尾还没等到
-  // 父层更新的一帧。onEnd 幂等，重复调用无害。
+  // 若父组件仍保留 present 标记但当前实例未处于播放态（如切换会话后重新挂载、开启减弱动态效果或刚结束播放），
+  // 统一调用幂等的 onEnd 将该消息 id 移出轮次引擎的播放集合。
   useEffect(() => {
     if (present && !presenting) {
       onEndRef.current(id);
@@ -178,8 +164,7 @@ export function TypewriterText({
   }, [present, presenting, id]);
 
   if (!presenting) {
-    // 不播放：历史消息、刷新恢复、减弱动态效果，以及「这一轮刚放完」。
-    // 图片在这里显示，也就是全部文字放完之后。
+    // 非渐进播放态（历史消息、刷新恢复、开启减弱动态效果或当前轮次已播放完毕）：完整渲染正文、内嵌图片与图表。
     return (
       <MarkdownText
         text={body.playText}
@@ -200,9 +185,8 @@ export function TypewriterText({
   }
   return (
     <>
-      {/* 视觉层：渐进显示的 Markdown，不进读屏；辅助技术的内容在下面。
-          打字机放的是去掉图片地址的播放文本，图片本身等屏幕
-          上的文字放完（presenting 变 false）才出现。 */}
+      {/* 视觉渐进渲染层：对屏幕阅读器隐藏（aria-hidden），仅按 revealed 长度切片渲染正文与图片说明；
+          内嵌图片与图表主体待文字播放结束（presenting 变为 false）后再展示。 */}
       <div aria-hidden="true">
         <MarkdownText
           text={body.playText.slice(0, revealed)}
@@ -220,9 +204,8 @@ export function TypewriterText({
           onChartReady={handleImageLoad}
         />
       </div>
-      {/* 读屏一次拿到全文，不逐字播报；播放结束后本节点撤掉，
-          可访问结构与不打字机时一致。全文用去掉标记的播放文本：
-          读屏读的是正文和图片说明，不会读到占位标记，也不会读到 Base64。 */}
+      {/* 屏幕阅读器全文层：播放期间一次性提供剔除私有区占位标记后的正文与图片说明，避免逐字打断播报或读出 Base64 编码；
+          播放结束后卸载该节点，恢复常规 DOM 结构。 */}
       <span className="sr-only">{stripMarkCharacters(body.playText)}</span>
     </>
   );

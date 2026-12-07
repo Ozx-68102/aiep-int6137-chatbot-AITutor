@@ -1,11 +1,11 @@
-"""应用侧安全响应头。
+"""应用层安全响应头中间件。
 
-CSP、HSTS 这类与加密、部署形态绑定的头留给 nginx 统一发（部署日批次），
-避免两层各发一份、互相覆盖冲突；这里只发应用层能确定的三条：
+CSP、HSTS 等与 TLS 证书及反向代理拓扑相关的响应头由 Nginx 统一配置，
+避免反向代理与应用服务重复下发或产生策略冲突；本中间件仅补充应用层固定的三项响应头：
 
-- X-Content-Type-Options: nosniff —— 别让浏览器猜 MIME 类型；
-- X-Frame-Options: DENY —— 任何站点都不能把本应用嵌进 iframe；
-- Referrer-Policy: same-origin —— 跨源跳转不带 Referer。
+- X-Content-Type-Options: nosniff，禁止浏览器进行 MIME 类型嗅探；
+- X-Frame-Options: DENY，禁止任何站点通过 iframe 嵌套本应用页面；
+- Referrer-Policy: same-origin，跨源跳转不携带 Referer 请求头。
 """
 
 from starlette.datastructures import MutableHeaders

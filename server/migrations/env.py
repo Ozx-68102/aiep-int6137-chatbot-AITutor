@@ -1,9 +1,8 @@
-"""Alembic 环境：复用应用自己的配置和模型。
+"""Alembic 迁移运行环境：复用应用配置与 ORM 模型元数据。
 
-数据库 URL 不另配一份，也不复制任何密钥逻辑：直接用
-server.db.session.get_engine() 建出来的引擎（它从根目录 .env 读配置，
-见 server/src/server/settings.py）。target_metadata 指向
-server.db.models 的 Base.metadata，表结构以模型为准。
+数据库连接直接通过 server.db.session.get_engine() 获取（配置读取自仓库根目录
+.env，详见 server/src/server/settings.py），不单独维护连接串或数据库凭据。
+target_metadata 绑定 server.db.models.Base.metadata，表结构定义以 ORM 模型为准。
 """
 
 from logging.config import fileConfig
@@ -23,7 +22,7 @@ target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
-    """离线模式：只生成 SQL 脚本，不连数据库。"""
+    """离线模式：仅渲染并输出迁移 SQL 脚本，不建立数据库连接。"""
     context.configure(
         url=get_engine().url,
         target_metadata=target_metadata,
@@ -36,7 +35,7 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    """在线模式：用和应用同一个来源的引擎跑迁移。"""
+    """在线模式：复用应用数据库引擎建立连接并执行迁移事务。"""
     connectable: Engine = get_engine()
 
     with connectable.connect() as connection:

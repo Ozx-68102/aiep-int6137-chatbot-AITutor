@@ -2,7 +2,7 @@ import asyncio
 from uuid import UUID
 
 running: dict[UUID, set[asyncio.Task[None]]] = {}
-# 每一轮结束以后写进数据库的任务。单独放着：写进数据库不能被那一轮的取消带跑。
+# 轮次结束后异步写入数据库的后台任务集合，独立持有引用以避免随流式任务取消而中断。
 settle_tasks: set[asyncio.Task[None]] = set()
 
 

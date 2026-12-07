@@ -1,8 +1,8 @@
-/* 助手回答里的 Markdown。颜色用 Tailwind 的变量，跟界面其他部分保持一致。 */
+/* 助手消息的 Markdown 排版样式，颜色引用 Tailwind 与 daisyUI 主题变量以保持全局视觉一致。 */
 
 .markdown {
   overflow-wrap: break-word;
-  /* 转换器会在块与块之间插入换行，这里去掉；段落和列表项里的换行另外保留。 */
+  /* 渲染器会在块级元素之间输出换行符，外层容器设为 normal 忽略块间换行，段落与列表项内部单独保留换行。 */
   white-space: normal;
 }
 
@@ -11,8 +11,7 @@
   white-space: pre-wrap;
 }
 
-/* 列表项里的软换行要留着。含子块的列表项改成 normal，
-   免得转换器插在块之间的换行变成空行。 */
+/* 普通列表项保留内部换行；包含嵌套块级子元素的列表项恢复为 normal，避免块间换行符产生多余空行。 */
 .markdown li {
   white-space: pre-wrap;
 }
@@ -126,9 +125,8 @@
   font-size: inherit;
 }
 
-/* 代码块外面包了一层带复制按钮的容器（MarkdownText.tsx 的 CodeBlock）：
-   对外间距挪到容器层，里面的 pre 不再自带下边距，免得复制按钮的定位
-   跟着边距跑。高亮路线的 customStyle 与这几个数保持一致。 */
+/* 代码块外层包裹相对定位容器（MarkdownText.tsx 的 CodeBlock）：底部外边距移至外层容器，
+   内部 pre 外边距归零以确保右上角复制按钮定位准确；语法高亮组件的 customStyle 与此处盒模型参数保持一致。 */
 .markdown .code-block-wrap {
   margin: 0 0 0.5rem;
 }
@@ -185,7 +183,7 @@
   font-weight: 600;
 }
 
-/* 公式。KaTeX 自带的样式把行内公式放得比正文大，这里调小一点。 */
+/* 数学公式：微调 KaTeX 默认的字号比例，使公式与周围正文字号协调。 */
 .markdown .katex {
   font-size: 1.05em;
 }
@@ -197,8 +195,7 @@
   padding-bottom: 0.125rem;
 }
 
-/* 助手回答里的内嵌图片（上游把图写成 ![说明](data:image/svg+xml;base64,…)）。
-   图片按气泡宽度缩放、保留宽高比；说明是灰色小字，和黑色正文区分开。 */
+/* 助手消息中的内嵌 SVG 图片：按气泡可用宽度等比缩放，下方说明文字采用次要透明度与较小字号以区分正文。 */
 .markdown .chat-image-figure {
   margin: 0 0 0.5rem;
 }
@@ -210,8 +207,7 @@
   border-radius: 0.5rem;
 }
 
-/* 说明文字：图片下方那一行，灰色、比正文小一号。打字机播放期间它先出现，
-   图片随后才来，两段时间里样式保持一致，不会跳一下。 */
+/* 图片说明文字：在打字机渐进播放阶段与图片正式展示阶段共用同一套排版样式，避免切换时样式跳变。 */
 .markdown .chat-image-caption,
 .markdown figcaption.chat-image-caption {
   display: block;
@@ -222,7 +218,7 @@
   white-space: pre-wrap;
 }
 
-/* 图片夹在正文中间时保持行内：图在上、说明在下，外面不套 figure。 */
+/* 图片与正文混排在同一段落内时不提升为 figure，保持段落内的上下间距。 */
 .markdown p .chat-image {
   margin: 0.25rem 0;
 }
@@ -231,7 +227,7 @@
   margin-top: 0.125rem;
 }
 
-/* 没通过校验的图片：只留一行提示，不显示地址。 */
+/* 未通过安全校验的图片降级提示文本样式。 */
 .markdown .chat-image-failed {
   color: var(--color-base-content);
   opacity: 0.6;
@@ -242,10 +238,8 @@
   margin-bottom: 0;
 }
 
-/* ECharts 图表：做成一张独立的卡片，让用户一眼看出这是一块图而不是正文。
-   气泡底色是 base-300 灰，卡片用 base-100 白底加 base-300 边框和圆角，内边距留一圈。
-   宽度跟气泡走（最宽 28rem），内部按 4:3 画；box-sizing 用 border-box，
-   内边距和边框都算在宽高里，ResizeObserver 量到的就是图实际能用的区域。 */
+/* ECharts 图表卡片容器：在浅灰气泡背景上使用 base-100 白底、细边框与圆角构成独立图表区域。
+   最大宽度限制为 28rem 并保持 4:3 宽高比；启用 border-box 使内边距与边框计入总宽高，确保 ResizeObserver 测得准确的可用绘图尺寸。 */
 .markdown .chat-chart {
   box-sizing: border-box;
   width: 100%;

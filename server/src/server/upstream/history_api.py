@@ -1,8 +1,8 @@
-"""历史的三个上游接口：records（分页读历史）、delete_round（删一轮的记录）、
-delete_history（删整场会话）。
+"""上游会话历史接口混入类：提供 records（分页读取历史）、delete_round（删除单轮记录）
+与 delete_history（删除整场会话历史）三个方法。
 
-方法是 HistoryApiMixin 上的，由 client.py 的 FastGPT 类组合使用；
-连接属性（_client、_base_url、_app_id）由 FastGPT 类提供。
+由 client.py 中的 FastGPT 客户端类继承组合；底层连接属性（_client、_base_url、_app_id）
+在 FastGPT.__init__ 中初始化。
 """
 
 import logging
@@ -18,13 +18,12 @@ from server.upstream.parsing import (
 )
 from server.url import join_url
 
-# 日志器名沿用拆分前的 "server.fastgpt"：日志格式里带 %(name)s，
-# 换名字会改变日志文件的文字。
+# 保持统一的日志器名称 "server.fastgpt"，与日志输出格式中的 %(name)s 字段约定一致。
 logger = logging.getLogger("server.fastgpt")
 
 
 class HistoryApiMixin:
-    # 连接属性的赋值在 client.py 的 FastGPT.__init__，这里只声明类型。
+    # 实例连接属性在 client.py 的 FastGPT.__init__ 中初始化，此处仅声明类型注解。
     _client: httpx2.AsyncClient
     _base_url: str
     _app_id: str
@@ -59,12 +58,11 @@ class HistoryApiMixin:
         return _record_page(_read_body(response, "records"), "records")
 
     async def delete_round(self, chat_id: UUID, turn_id: str) -> bool:
-        """删掉这场会话里某一轮的提问和回答（软删除）。
+        """在上游历史中软删除指定会话内某一轮次的提问与回复记录。
 
-        v4.17.4 上同一轮的提问和回答共用一个编号，就是我们传的
-        responseChatItemId（本轮编号），按这个编号删一次，两条都删掉。
-        编号不存在时上游照样返回成功。参数只能放在 JSON 请求体里，
-        放在查询参数里上游回 400。
+        在 FastGPT v4.17.4 中，同一轮次的用户提问与助手回复共享本服务传入的
+        responseChatItemId（即 turn_id），按该编号执行一次删除即可同时标记删除两条记录；
+        目标编号不存在时上游同样返回成功。参数须置于 JSON 请求体（查询参数会返回 400）。
         """
         try:
             response = await self._client.request(
@@ -98,8 +96,7 @@ class HistoryApiMixin:
             logger.error("FastGPT 请求网络或超时异常 chat_id=%s：%s", chat_id, exc)
             raise FastGPTError("delete_history") from None
         if response.status_code == 404:
-            # 已经删过：当成功。上游这个接口对已删的会话是幂等的，
-            # 「本地没有行也照样来删上游」才不会有副作用。
+            # 目标会话在上游已不存在时视为删除成功，保证会话删除重试与补偿清理的幂等性。
             return
         if response.status_code != 200:
             logger.error("FastGPT 返回 %s", response.status_code)

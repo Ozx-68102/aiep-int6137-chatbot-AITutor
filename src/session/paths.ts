@@ -1,19 +1,18 @@
 import {matchPath} from 'react-router';
 
 /**
- * 改密相关地址的常量与 /chat/:id 解析（2026-11 拆分，维护者决定）：
- * 强制改密（重置密码后的闸门）与自助改密是两条独立路径，各自单一职责。
- * 前端各处（App 的渲染分支、use-auth-flow 的路径守卫、use-path-routing
- * 的归位与认领）都从这里取值，不再散落字面量。
+ * 修改密码相关路由路径常量与 /chat/:id 路径解析工具：
+ * 强制修改密码与自助修改密码使用两条独立路由路径，供 App 渲染分支、
+ * use-auth-flow 路由重定向逻辑以及 use-path-routing 路径同步统一引用。
  */
 
-/** 强制改密（闸门）专用地址：登录标记为真时路径守卫把地址固定在这里。 */
+/** 强制修改密码页路径：当账号带有强制修改密码标记时，路由重定向逻辑将地址固定在此路径。 */
 export const FORCE_CHANGE_PWD = '/force-change-pwd';
 
-/** 自助改密页：设置里点「修改密码」进来改自己的密码。 */
+/** 自助修改密码页路径：用户在系统设置中主动进入修改密码时使用。 */
 export const SELF_CHANGE_PWD = '/change-pwd';
 
-/** /chat/:id 里的会话 id；其它路径（包括不带 id 的 /chat）返回 null。 */
+/** 提取 /chat/:id 路径中的会话 ID；不匹配该模式的其他路径（含不带 ID 的 /chat）返回 null。 */
 export function chatIdFromPath(pathname: string): string | null {
   const matched = matchPath('/chat/:id', pathname);
   return matched?.params.id ?? null;

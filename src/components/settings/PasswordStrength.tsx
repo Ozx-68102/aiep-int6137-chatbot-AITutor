@@ -7,18 +7,17 @@ import {
   passwordStrengthReady,
 } from './password-strength.ts';
 
-// 每档的配色走 daisyUI 语义色（aiep 主题下 error=red-600、success=emerald-600、
-// primary=emerald-900，跟原值一致）：太弱用报错的红，弱是中性灰，
-// 一般和强用深浅两档 emerald。
+// 各强度档位配色采用 daisyUI 语义色（aiep 主题下 error 对应 red-600、success 对应 emerald-600、
+// primary 对应 emerald-900）：最低档使用错误红色，次低档使用中性灰，较高两档使用深浅两级主题绿色。
 const segmentClasses = ['bg-error', 'bg-stone-400', 'bg-success', 'bg-primary'];
 const labelClasses = ['text-error', 'text-stone-500', 'text-success', 'text-primary'];
 
 /**
- * 密码强度表：4 格条 + 档位标签，亮起 score + 1 格。
- * 只是建议，不拦提交；密码为空、或字典还在加载时不渲染。
+ * 密码强度指示器：由 4 格进度条与档位文字标签组成，点亮前 score + 1 格。
+ * 该组件仅提供强度参考提示，不阻止表单提交；密码为空或评估词典尚未加载完成时不渲染。
  *
- * zxcvbn 的字典有好几 MB，弹窗一打开就后台拉取（组件一挂载就触发），
- * 拉取完 setReady 重画。加载完之前不画表，免得先闪现一个不准的档位。
+ * zxcvbn 词典体积较大，组件挂载后即在后台异步加载，加载完成后更新状态触发渲染，
+ * 避免词典就绪前展示不准确的评估档位。
  */
 export function PasswordStrength({
   locale,
@@ -44,8 +43,8 @@ export function PasswordStrength({
         }
       })
       .catch(() => {
-        // 字典加载失败就不显示强度表；改密码本身不受影响，
-        // 后端那道硬门槛还在。下次打开弹窗会再试。
+        // 词典加载失败时隐藏强度指示器，不影响修改密码提交流程与服务端密码策略校验；
+        // 组件下次挂载时会重新尝试加载。
       });
     return () => {
       cancelled = true;

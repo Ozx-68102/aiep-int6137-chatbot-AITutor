@@ -6,22 +6,21 @@ import {common} from './common.ts';
 import {errors} from './errors.ts';
 
 /**
- * 界面文案按功能域拆成五个文件（common/chat/auth/admin/errors），每个文件里
- * 三语放在一起，方便一屏核对三语齐不齐。这个文件把它们合并成一张
- * translations 表，消费者照旧 translations[locale] 取当前语言的词条。
+ * 界面文案按功能域拆分为五个模块（common、chat、auth、admin、errors），每个模块内
+ * 集中维护三种语言以便对照核对。本文件将各模块合并为统一的 translations 字典，
+ * 调用方通过 translations[locale] 读取当前语言的词条。
  */
 
-/** 语言菜单里的可选项：label 是语言自己的名字，不随界面语言翻译。 */
+/** 语言切换菜单的可选项：label 使用各语言自身的名称，不随当前界面语言变化。 */
 export const locales = [
   {id: 'zh-CN', label: '简体中文'},
   {id: 'zh-TW', label: '繁體中文'},
   {id: 'en', label: 'English'},
 ] as const satisfies readonly {id: Locale; label: string}[];
 
-// 简中的合并结果是全部文案形状的唯一事实来源：Messages 类型从它推导。
-// 每个域文件里繁中/英文已经按各自的基准显式标注过，这里再对合并结果
-// 标注一次 Messages——任何一键在任何一种语言里缺失都是 tsc 编译错误，
-// 不会留到运行时变成 undefined、渲染成空白。
+// 以简体中文合并对象的结构作为唯一类型基准，并由此推导 Messages 类型。
+// 各领域模块内已对繁体中文和英文做过类型约束，此处再对合并结果显式标注 Messages 类型；
+// 任一语言缺失键名均会触发 tsc 编译错误，避免在运行时变为 undefined 并渲染为空白。
 const zhCN = {
   ...common['zh-CN'],
   ...chat['zh-CN'],
@@ -30,7 +29,7 @@ const zhCN = {
   ...errors['zh-CN'],
 };
 
-/** 全部界面文案的形状（由简中对象推导；缺键、拼错键都是编译错误）。 */
+/** 全部界面文案的类型结构（由简体中文对象推导，缺键或键名拼写错误均会触发编译错误）。 */
 export type Messages = typeof zhCN;
 
 const zhTW: Messages = {

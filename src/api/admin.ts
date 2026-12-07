@@ -1,6 +1,6 @@
 import {isRecord, requestEmpty, requestJson, UnexpectedResponseError} from './http.ts';
 
-/** 账号的角色：学生用 chat，管理员用 admin。 */
+/** 账号角色：chat 表示学生，admin 表示管理员。 */
 export type AdminRole = 'chat' | 'admin';
 
 export type AdminAccount = {
@@ -12,7 +12,7 @@ export type AdminSession = {
   username: string;
 };
 
-/** 一次性的新密码：服务器只在这一次回显，之后再也问不到。 */
+/** 重置密码结果：服务端仅在本次响应中返回明文临时密码，后续无法再次查询。 */
 export type ResetPasswordResult = {
   username: string;
   password: string;
@@ -25,7 +25,7 @@ export async function adminLogin(
 ): Promise<AdminSession> {
   const value = await requestJson('/api/admin/login', {
     method: 'POST',
-    // cf-turnstile-response 是 Cloudflare 的约定字段名：后端 LoginRequest 用 alias 接。
+    // cf-turnstile-response 为 Cloudflare Turnstile 约定的字段名，后端 LoginRequest 通过字段别名接收。
     body: JSON.stringify({username, password, 'cf-turnstile-response': turnstileToken}),
   });
   if (!isRecord(value) || typeof value.username !== 'string') {
@@ -53,7 +53,7 @@ export async function fetchAdminAccounts(): Promise<AdminAccount[]> {
   return accounts;
 }
 
-/** 重置一个账号的密码。这个账号所有设备的登录都会被强制下线。 */
+/** 重置指定账号的密码，并吊销该账号在所有设备上的登录会话。 */
 export async function adminResetPassword(username: string): Promise<ResetPasswordResult> {
   const value = await requestJson('/api/admin/accounts/reset-password', {
     method: 'POST',

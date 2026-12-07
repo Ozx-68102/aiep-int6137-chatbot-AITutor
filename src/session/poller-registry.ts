@@ -3,33 +3,32 @@ import type {PartialReply} from '../api/partial.ts';
 import {startPartialPolling} from './poll.ts';
 
 /**
- * 轮询器登记表：会话 id → 停止函数，管理「还在写吗」轮询的登记、停止和查询。
- * 轮询循环本身在 poll.ts；这一层从 use-turn-engine.ts 拆出来，由引擎创建并持有
- * （createPollerRegistry 只在组件挂载时调用一次，表在渲染之间保持不变）。
+ * 会话增量轮询注册表：维护会话 ID 到停止函数的映射，统一管理各会话生成状态轮询的启动、停止与存活查询。
+ * 底层单会话轮询循环由 poll.ts 实现；本注册表实例在 use-turn-engine 挂载时创建并在重渲染间保持稳定引用。
  */
 
 export type PollerHandlers = {
-  /** 200 ⇒ 服务器说还在写：把半截文字交给谁处理（引擎接到 applyPartialText）。 */
+  /** 收到 HTTP 200（服务端仍在生成）时，将增量文本快照合并至本地会话消息。 */
   applyPartial: (
     sessionId: string,
     turnId: string,
     partial: PartialReply,
     fallbackKey: string,
   ) => void;
-  /** 轮询到此为止后解锁输入框：把会话从「还在等回答」的集合里去掉。 */
+  /** 轮询终止后将会话移出生成中集合，解除发送锁定。 */
   clearPending: (sessionId: string) => void;
-  /** 会话过期（401）：交给 App 层的统一出口。 */
+  /** 轮询收到 HTTP 401（会话失效）时的统一鉴权错误处理回调。 */
   onAuthError: (error: ApiError) => void;
-  /** 服务器明确说没在写（404）：去数据库核对并修正。 */
+  /** 轮询收到 HTTP 404（服务端已结束生成）时，重新拉取会话消息列表以同步最终持久化状态。 */
   refreshThread: (sessionId: string) => Promise<void>;
 };
 
 export type PollerRegistry = {
   startPolling: (sessionId: string, turnId: string, fallbackKey?: string) => void;
   stopPolling: (sessionId: string) => void;
-  /** 这个会话的轮询器还活着吗：App 侧清理与引擎 finally 对齐锁语义用。 */
+  /** 查询指定会话当前是否存在运行中的轮询任务。 */
   hasLivePoller: (sessionId: string) => boolean;
-  /** 停掉并注销全部轮询器：退出登录的清理和组件卸载用。 */
+  /** 停止并移除所有运行中的轮询任务，用于退出登录清理与组件卸载。 */
   stopAll: () => void;
 };
 
@@ -50,14 +49,12 @@ export function createPollerRegistry(handlers: PollerHandlers): PollerRegistry {
     const stop = startPartialPolling(
       sessionId,
       (partial) => {
-        // 200 ⇒ 服务器说还在写（接口只回答「还在写吗」）：补半截文字即可。
+        // HTTP 200 表示服务端仍在生成，将返回的增量文本同步至气泡。
         handlers.applyPartial(sessionId, turnId, partial, fallbackKey);
       },
       (error?: ApiError) => {
-        // 404（服务器明确说没在写，或会话没了）或 401（会话过期）：轮询
-        // 到此为止，输入框解锁。404 去数据库核对并修正——结局标志（failed/aborted）
-        // 在消息上，脚注照标志渲染；401 交给 App 层的统一出口（带 reason
-        // 进入留在原页面的过期状态，不带的回退整页登录路径）。
+        // 收到 HTTP 404（生成已结束或会话不存在）或 HTTP 401（登录会话失效）：停止轮询并解除发送锁定。
+        // 401 交由上层鉴权错误处理回调接管；404 则拉取数据库消息记录以同步最终消息内容与状态标志（failed / aborted）。
         stopPolling(sessionId);
         handlers.clearPending(sessionId);
         if (error !== undefined && error.status === 401) {

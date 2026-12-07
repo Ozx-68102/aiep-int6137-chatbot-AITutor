@@ -21,7 +21,7 @@ export function ConfirmDelete({
   const text = translations[locale];
   const [pending, setPending] = useState(false);
 
-  // 每次打开都把上一次的等待状态清掉。
+  // 每次打开弹窗时重置上一次的请求等待状态。
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);

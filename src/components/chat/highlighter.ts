@@ -1,17 +1,13 @@
 /**
- * 按需加载的语法高亮（react-syntax-highlighter 的 prism-light 路线）。
+ * 按需加载的代码语法高亮模块（基于 react-syntax-highlighter 的 prism-light 构建）。
  *
- * 这个文件只被 MarkdownText.tsx 在第一个「语言命中注册表」的代码块渲染时
- * 动态 import()，Vite 会把它连同高亮库、语言语法和主题打包成一个独立
- * chunk，主包体积不涨（见 docs/TECH.md「前端」的代码高亮说明）。
+ * 本文件仅由 MarkdownText.tsx 在首次渲染命中已注册语言的代码块时通过动态 import() 加载，
+ * Vite 会将高亮核心、语言语法定义与配色主题拆分为独立分包，不增加首屏主包体积（见 docs/TECH.md）。
  *
- * 注册的语言集很小：python、javascript、typescript、java。同一份清单在
- * MarkdownText.tsx 的 HIGHLIGHT_LANGUAGES 里静态复制了一份（那边要在
- * 不加载本 chunk 的前提下判断该不该加载），改语言时两边一起改。
+ * 当前注册 python、javascript、typescript、java 四种语言。MarkdownText.tsx 中的 HIGHLIGHT_LANGUAGES
+ * 维护了相同的静态语言集合（用于在加载本分包前判断是否需要触发加载），增删支持语言时需同步修改两处。
  *
- * 类型：官方 @types/react-syntax-highlighter 已在 devDependencies
- * （2026-11-05 补装），tsconfig 以 "types" 显式把它的环境声明拉进程序；
- * 早先过渡用的 src/types/ 垫片已删除。
+ * 类型声明由 devDependencies 中的 @types/react-syntax-highlighter 提供，并在 tsconfig 的 types 中显式引入。
  */
 import java from 'react-syntax-highlighter/dist/esm/languages/prism/java';
 import javascript from 'react-syntax-highlighter/dist/esm/languages/prism/javascript';

@@ -5,16 +5,16 @@ import {readCachedAvatarData} from '../../session/profile-cache.ts';
 import {htmlLang, type Locale} from '../../type/locale.ts';
 import {AvatarImage} from '../avatar/AvatarImage.tsx';
 
-// 头像上传的客户端预检门槛，口径和 avatarHint 的文案保持一致：
-// PNG/JPG/JPEG/HEIC，不超过 5MB。这里只是把明显不合格的文件当场拦下、
-// 省得无谓上传一次，服务端校验仍然是权威。
+// 头像上传的客户端前置校验限制，规则与 avatarHint 提示文案保持一致：
+// 仅接受 PNG/JPG/JPEG/HEIC 格式且大小不超过 5MB。客户端前置校验用于在发起请求前
+// 拦截明显不合要求的文件，减少无效上传，最终校验仍以服务端为准。
 const maxAvatarBytes = 5 * 1024 * 1024;
 
-// HEIC/HEIF 的 MIME 字符串以 IANA 注册为准（RFC 4337、ISO/IEC 23008-12）：
-// 单图是 image/heic、image/heif，多帧序列是 image/heic-sequence、
-// image/heif-sequence。Safari 对 .heic 文件报 image/heic；部分浏览器
-// （如 Windows 上的 Chrome）file.type 是空串，这时退回按扩展名判断，
-// 不然 HEIC 会被误拦。
+// HEIC/HEIF 的 MIME 类型以 IANA 注册规范为准（RFC 4337、ISO/IEC 23008-12）：
+// 单帧图像为 image/heic 与 image/heif，多帧序列为 image/heic-sequence 与
+// image/heif-sequence。Safari 为 .heic 文件提供 image/heic；部分浏览器
+// （如 Windows 上的 Chrome）中 file.type 为空字符串，此时回退按文件扩展名判断，
+// 避免误拒合法的 HEIC 文件。
 const allowedAvatarTypes = new Set([
   'image/png',
   'image/jpeg',
@@ -42,11 +42,10 @@ export function AvatarPicker({
 }) {
   const text = translations[locale];
   const inputRef = useRef<HTMLInputElement>(null);
-  // 预检拒绝文件时的当场提示；下一次重新选文件就清掉。
+  // 客户端前置校验未通过时的错误提示；重新选择合规文件后清除。
   const [pickError, setPickError] = useState<string | null>(null);
-  // 离线启动时资料接口还没回来，App 传下来的 avatarUrl 是 null：用本地
-  // 缓存的头像 dataURL 显示，不闪现默认图。挂载时读一次就够；在线以后
-  // 一律以 prop 为准。
+  // 离线启动或个人资料接口尚未响应时，父组件传入的 avatarUrl 为 null；此时优先展示
+  // 本地缓存的头像 dataURL，避免短暂闪烁默认头像。组件挂载时读取一次缓存即可，在线数据就绪后以 prop 为准。
   const [cachedAvatar] = useState(() => readCachedAvatarData());
 
   function handlePick(file: File) {
@@ -86,7 +85,7 @@ export function AvatarPicker({
             className="hidden"
             onChange={(event) => {
               const file = event.target.files?.[0] ?? null;
-              // 选同一个文件也要能再触发一次。
+              // 清空 input 的值，以便用户连续选择同一文件时仍能触发 onChange 事件。
               event.target.value = '';
               if (file) {
                 handlePick(file);

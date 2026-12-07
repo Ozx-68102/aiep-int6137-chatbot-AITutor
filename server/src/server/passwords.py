@@ -1,12 +1,13 @@
-"""密码的哈希、校验和策略，都收在这里。
+"""密码哈希、校验与密码策略模块。
 
-登录、修改密码，还有以后的注册和控制台重置密码都走这一份：argon2 的用法
-和密码规则散在各个端点里写，两个入口的行为迟早会走偏。
+统一收口登录认证、自助修改密码及管理员重置密码所用的 Argon2 哈希参数与密码策略校验逻辑，
+确保各端点的密码处理行为一致。
 
-学生（chat）账号的密码最小长度是 6，向香港本地学生平台的惯例靠拢
-（考评局 6–25 位、教育城至少 6 字符）；管理员（admin）账号保持 8。
-学生密码的现实风险是同学间窥屏共享，而不是离线暴力破解（argon2 本来就贵），
-所以不强制复杂度，只靠拒绝名单挡掉极弱口令。依据见 docs/PARENT_PORTAL_PRIVACY.md。
+聊天端学生（chat）账号的最小密码长度为 6 位，与香港本地学生平台通行规范对齐
+（如考评局 6 至 25 位、香港教育城不少于 6 个字符）；管理员（admin）账号保持至少 8 位。
+鉴于 Argon2 哈希本身具备较高计算开销，学生账号的主要安全风险来自线下窥屏与口令共享，
+因此策略不强制字符类别组合复杂度，通过弱口令拒绝列表拦截高频弱密码
+（详见 docs/PARENT_PORTAL_PRIVACY.md）。
 """
 
 import secrets
@@ -15,18 +16,17 @@ import string
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
-# 控制台生成的密码是给人抄下来输入的：只用字母和数字，
-# 不带符号，免得看错。
+# 控制台重置生成的随机密码仅供人工抄录输入，字符集仅包含大小写字母与数字以防辨识混淆。
 _ALPHABET = string.ascii_letters + string.digits
-# 密码最小长度按账号角色分：chat（学生）6 位起，admin（管理员）8 位起。
+# 密码最小长度按账号角色区分：chat（学生）至少 6 位，admin（管理员）至少 8 位。
 MIN_LENGTH_CHAT = 6
 MIN_LENGTH_ADMIN = 8
 _MIN_LENGTH = MIN_LENGTH_ADMIN
 _MAX_LENGTH = 128
 
-# 极弱口令拒绝名单：学生门槛降到 6 位后，把最常被猜的那批显式挡掉。
-# 比较用 password.lower()，大小写不敏感。前端有一份同样的名单，在
-# src/components/settings/password-strength.ts，改一处必须改两处。
+# 高频弱口令拒绝列表：学生账号最小密码长度设为 6 位后，用于显式拦截常见弱口令。
+# 比对时统一转换为小写（不区分大小写）。前端在
+# src/components/settings/password-strength.ts 中维护相同列表，修改时须两边同步。
 _WEAK_PASSWORDS = frozenset(
     {
         "123456",
@@ -60,7 +60,7 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(stored_hash: str, password: str) -> bool:
-    """跟数据库里存的哈希是否一致。不一致（包括哈希本身不可用）一律 False。"""
+    """校验明文密码是否与存储的 Argon2 哈希匹配；不匹配或哈希异常均返回 False。"""
     try:
         _hasher.verify(stored_hash, password)
     except (VerifyMismatchError, VerificationError, InvalidHashError):
@@ -70,22 +70,21 @@ def verify_password(stored_hash: str, password: str) -> bool:
 
 
 def needs_rehash(stored_hash: str) -> bool:
-    """哈希是不是落后于当前参数。落后的话，趁登录成功时一并重写一遍。"""
+    """检查存储哈希的参数是否滞后于当前配置；若滞后则在登录验证通过后重新计算哈希。"""
     try:
         return _hasher.check_needs_rehash(stored_hash)
     except InvalidHashError:
-        # 这个哈希读不懂：当成落后处理，下次登录成功时重写，
-        # 数据库里就不留坏哈希了。
+        # 存量哈希格式无效或无法解析时视为需要更新，以便在登录成功后重写为有效哈希。
         return True
 
 
 def generate_password(length: int = 12) -> str:
-    """随机密码。控制台重置密码用；这类密码豁免下面的密码策略。"""
+    """生成指定长度的随机字母数字密码，供管理员控制台重置密码使用（豁免常规密码策略）。"""
     return "".join(secrets.choice(_ALPHABET) for _ in range(length))
 
 
 def min_length_for_role(role: str) -> int:
-    """按账号角色给密码最小长度：chat（学生）6 位，其他（管理员等）8 位。"""
+    """返回指定账号角色对应的密码最小长度：chat（学生）为 6 位，其余角色为 8 位。"""
     if role == "chat":
         return MIN_LENGTH_CHAT
     return MIN_LENGTH_ADMIN
@@ -94,22 +93,22 @@ def min_length_for_role(role: str) -> int:
 def check_password_policy(
     password: str, username: str, *, min_length: int | None = None
 ) -> str | None:
-    """密码策略：通过返回 None，否则返回一句中文提示。
+    """执行密码策略校验：校验通过返回 None，否则返回对应的中文错误提示。
 
-    前端的强度检测器拿同样的规则做提示，硬门槛只在这里拦。
-    消息要跟前端一字不差（分工见 docs/ACCOUNT_MANAGEMENT.md）。
+    前端密码强度检测器使用相同规则提供即时提示，强制策略校验由本函数在服务端统一执行，
+    返回的提示文本须与前端保持一致（职责划分见 docs/ACCOUNT_MANAGEMENT.md）。
 
-    min_length 不传就用默认的 8：还没分角色的调用方（比如以后的注册）
-    维持旧门槛；修改密码端点按角色传 min_length_for_role(account.role)。
+    未显式传入 min_length 时默认按 8 位最小长度校验；修改密码端点按账号角色传入
+    min_length_for_role(account.role)。
     """
     effective_min = _MIN_LENGTH if min_length is None else min_length
-    # 密码只能是连续字符：空格一律不收（维护者定的规则）。
-    # 制表符、换行这些落在下面那条 ASCII 门槛里。
+    # 密码须为连续无空格字符串：显式拒绝空格字符；
+    # 制表符、换行符等控制字符由下方可打印 ASCII 字符范围校验拦截。
     if " " in password:
         return "密码不能包含空格"
-    # 只收英文键盘上打得出来的字符（可打印 ASCII）。中文这类字符在密码框里
-    # 打不出来也显示不了，多半是粘贴或输入法误触带进来的；前端输入框直接过滤掉，
-    # 这里再拦一道，免得有人绕过页面直接调接口，存进一个自己都登不进来的密码。
+    # 仅允许可打印 ASCII 字符（码位 32 至 126，空格已在上方拦截）。非 ASCII 字符通常由
+    # 粘贴或输入法误触引入且在密码框中难以辨识；前端已做过滤，此处在服务端再次校验，
+    # 防止绕过前端直接调用接口写入无法正常输入的字符。
     if any(ord(char) < 32 or ord(char) > 126 for char in password):
         return "密码只能包含英文字母、数字和常见英文符号"
     if len(password) < effective_min or len(password) > _MAX_LENGTH:

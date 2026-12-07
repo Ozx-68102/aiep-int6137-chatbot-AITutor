@@ -1,66 +1,63 @@
 /**
- * 助手回答里内嵌图片（`![说明](data:image/svg+xml;base64,…)`）的占位标记，以及把标记
- * 变回图片的那一步语法树改写。
+ * 助手消息中内嵌 SVG 图片（`![说明](data:image/svg+xml;base64,…)`）的 Unicode 私用区占位标记及 HAST 语法树还原插件。
  *
- * 为什么要有标记：图片地址本身是几千个字符的 Base64，打字机按字符切片播放时会把地址
- * 露出大半，用户看到的是乱码。所以收到完整回答后先把图片整段换成标记（地址不在里面），
- * 打字机只播放正文和图片下方的说明文字；播完之后标记再变回真正的图片。
+ * 设计目的：内嵌图片地址包含数千字符的 Base64 数据，若直接对原始 Markdown 按字符切片渐进播放，会在界面上暴露未闭合的 Base64 字符串。
+ * 因此在收到完整回答后，先将图片地址替换为短占位标记，使打字机仅渐进播放正文与图片说明文字；播放结束后再将标记还原为图片节点。
  *
- * 标记用 Unicode 私用区的字符，正常文字里不会出现。编号也是一个私用区字符：标记被
- * 截在半路时编号凑不出来，解析时把它当成半截标记丢掉，不会误认成别的图片。
+ * 占位标记与序号均采用正常文本不会使用的 Unicode 私用区码位；当渐进切片停在标记中间时，残缺标记因缺少结尾符而被直接丢弃，不会误匹配其他图片。
  */
 
-/** 标记的开头：图片本身、说明文字。 */
+/** 占位标记起始字符：分别对应图片本体与图片说明文字。 */
 const IMAGE_OPEN = '\uE000';
 const CAPTION_OPEN = '\uE002';
-/** 标记的结尾。 */
+/** 占位标记结束字符。 */
 const MARK_END = '\uE001';
-/** 说明文字的结尾。 */
+/** 图片说明文字的闭合字符。 */
 export const CAPTION_CLOSE = '\uE003';
-/** 编号字符的起点（私用区，够放几百张图）。 */
+/** 序号编码起始码位（私用区，支持单条消息内最多 256 个标记）。 */
 const ID_BASE = 0xe100;
 
-/** 图片占位标记。 */
+/** 生成指定序号的图片占位标记字符串。 */
 export function imageMark(id: number): string {
   return `${IMAGE_OPEN}${String.fromCharCode(ID_BASE + id)}${MARK_END}`;
 }
 
-/** 说明文字的开头标记（结尾是 CAPTION_CLOSE，不带编号：说明不嵌套）。 */
+/** 生成指定序号的图片说明起始标记字符串（闭合符为 CAPTION_CLOSE，说明文本不嵌套）。 */
 export function captionMark(id: number): string {
   return `${CAPTION_OPEN}${String.fromCharCode(ID_BASE + id)}${MARK_END}`;
 }
 
-/** 去掉全部标记字符：读屏、复制、错误降级用这个，别让私用区字符漏出去。 */
+/** 剔除字符串中的全部私用区占位标记字符，供屏幕阅读器播报与错误边界纯文本降级使用。 */
 export function stripMarkCharacters(text: string): string {
-  // \ue004 是图表占位的开头（chart-marks.ts），读屏和降级文本里同样要去掉。
+  // 同时剔除 chart-marks.ts 定义的图表占位起始字符 \ue004。
   return text.replace(/[\ue000-\ue004\ue100-\ue1ff]/g, '');
 }
 
 /**
- * 一张图片的渲染信息。src 是校验并清理过的地址；没通过校验是空串，
- * 此时只显示说明文字和一行提示。
+ * 单张内嵌图片的渲染元数据：src 为校验并重新编码后的安全 data URL；
+ * 未通过校验时 src 为空字符串，界面仅展示说明文字与不可用提示。
  */
 export type MessageImage = {
-  /** 图片说明（Markdown 方括号里的文字），可能为空。 */
+  /** 图片说明文字（对应 Markdown 图片语法方括号内的 alt 文本），允许为空。 */
   caption: string;
   src: string;
-  /** 按 100% 宽度显示时的宽高比参照，来自 viewBox 或宽高属性。 */
+  /** 从 SVG viewBox 或宽高属性提取的固有尺寸比例参数，用于自适应宽度下的高度占位。 */
   width: number;
   height: number;
 };
 
-/** 渲染时要用的界面文案。 */
+/** 图片渲染所需的本地化界面文案。 */
 export type ImageLabels = {
-  /** 没有说明文字时用的替代文字。 */
+  /** 图片无说明文字时的默认替代文本。 */
   image: string;
-  /** 校验没通过时的提示。 */
+  /** 图片未通过安全校验时的提示文本。 */
   unavailable: string;
 };
 
-/** 改写标记时的参数。 */
+/** 图片占位标记还原插件的参数。 */
 export type ImageRenderOptions = {
   images: readonly MessageImage[];
-  /** 文字播放完了没有：没播完只显示灰色说明，图片本身先不出现。 */
+  /** 是否渲染图片主体：文字尚未播放完毕时为 false（仅展示图片说明文字）。 */
   showImages: boolean;
   labels: ImageLabels;
 };
@@ -74,7 +71,7 @@ type HastElement = HastNode & {
 };
 type HastText = HastNode & {type: 'text'; value: string};
 
-/** 解析出来的一段：普通文字、图片、说明开头、说明结尾。 */
+/** 文本按标记切分后的片段类型：普通文本、图片占位、说明起始或说明闭合。 */
 type Segment =
   | {kind: 'text'; value: string}
   | {kind: 'image'; id: number}
@@ -101,7 +98,7 @@ function element(
   return {type: 'element', tagName, properties, children};
 }
 
-/** 编号字符换算回下标；不是编号字符返回 null。 */
+/** 将序号编码字符还原为数组下标；非合法序号字符时返回 null。 */
 function idOf(char: string | undefined): number | null {
   if (char === undefined) {
     return null;
@@ -111,10 +108,10 @@ function idOf(char: string | undefined): number | null {
 }
 
 /**
- * 把一段文字按标记切开。
+ * 将文本节点按私用区标记切分为结构化片段序列。
  *
- * 标记没写完（打字机正好截在中间）时不认它：它前面的文字照常留下，它自己和它后面的
- * 内容不要——宁可少显示半句，也不能把标记字符当正文露出来。
+ * 若遇到被渐进切片截断的未闭合标记，保留其前方的已完整文本并停止扫描后续半截标记，
+ * 确保私用区控制字符不会被当作普通正文渲染。
  */
 function splitMarks(value: string): Segment[] {
   const segments: Segment[] = [];
@@ -148,7 +145,7 @@ function splitMarks(value: string): Segment[] {
   return segments;
 }
 
-/** 图片元素：校验通过的画图，没通过的给一行提示；文字还没播完就什么都不显示。 */
+/** 构造图片 HAST 节点：文字未播放完毕时返回 null；通过校验时生成 img 节点，未通过时生成失败提示节点。 */
 function imageElement(
   image: MessageImage | undefined,
   options: ImageRenderOptions,
@@ -179,7 +176,7 @@ function captionElement(children: HastNode[]): HastElement {
   return element('span', {className: ['chat-image-caption']}, children);
 }
 
-/** 这一段是不是我们生成的图片（img，或校验失败时的提示）。 */
+/** 判断节点是否为本插件生成的图片节点。 */
 function isImageElement(node: HastNode): boolean {
   if (!isElement(node) || (node.tagName !== 'img' && node.tagName !== 'span')) {
     return false;
@@ -201,8 +198,8 @@ function isBlankNode(node: HastNode): boolean {
 }
 
 /**
- * 段落里只有一张图和它的说明时，把段落换成 figure：`<figure>` 不能塞进 `<p>` 里。
- * 顺序在这里定死——图片在上、说明在下；图片夹在正文中间时不提升，保持行内。
+ * 当段落内仅包含单张图片及其说明文字时，将外层 `<p>` 提升为 `<figure>`（HTML 规范不允许 `<p>` 嵌套 `<figure>`），
+ * 固定图片在上、`<figcaption>` 说明在下；若段落内同时混有其他正文文本，则保持行内结构不变。
  */
 function promoteFigure(node: HastElement): HastElement {
   const meaningful = node.children.filter((child) => !isBlankNode(child));
@@ -222,7 +219,7 @@ function promoteFigure(node: HastElement): HastElement {
   return element('figure', {className: ['chat-image-figure']}, children);
 }
 
-/** 把说明开头到结尾之间的内容收成一整段灰色文字。 */
+/** 将说明起始与说明闭合标记之间的子节点合并包裹为带说明样式的 span 节点。 */
 function collectCaptions(nodes: HastNode[]): HastNode[] {
   const rebuilt: HastNode[] = [];
   let index = 0;
@@ -245,7 +242,7 @@ function collectCaptions(nodes: HastNode[]): HastNode[] {
       if (index < nodes.length) {
         index += 1;
       }
-      // 说明文字一个字都还没打出来时不留空壳，免得占位。
+      // 说明文字尚未进入当前切片范围时不生成空容器节点，避免提前占用行高。
       if (collected.length > 0) {
         rebuilt.push(captionElement(collected));
       }
@@ -261,7 +258,7 @@ function collectCaptions(nodes: HastNode[]): HastNode[] {
   return rebuilt;
 }
 
-/** 递归改写：切标记、换图片、收说明。传进来的必须是节点本身（重组结果写回它的 children）。 */
+/** 递归遍历 HAST 节点：切分标记、替换图片节点、归并说明文字并写回父节点的 children。 */
 function transformChildren(parent: {children: HastNode[]}, options: ImageRenderOptions): void {
   const flat: HastNode[] = [];
   for (const child of parent.children) {
@@ -290,20 +287,18 @@ function transformChildren(parent: {children: HastNode[]}, options: ImageRenderO
 
   parent.children = collectCaptions(flat)
     .map((child) => (isElement(child) && child.tagName === 'p' ? promoteFigure(child) : child))
-    // 只装着图片标记的段落，在图片出现之前会是空的：留着会白占一段行距，
-    // 播放时跟着上下的文字一跳一跳。空的段落不留（<br> 之类别的空元素照留）。
+    // 仅含图片标记而无说明文字的段落在文字播放期间子节点为空，需过滤剔除以避免在图片展示前产生多余的空行跳动。
     .filter((child) => !(isElement(child) && child.tagName === 'p' && child.children.length === 0));
 }
 
 /**
- * rehype 插件：把占位标记变成图片和灰色说明。图片位置、说明的灰色样式都在这里定，
- * MarkdownText 只管把结果交给 React。
+ * rehype 插件：将文本中的图片与说明占位标记还原为对应的 HAST 图片及说明节点。
  */
 export function rehypeMessageImages(options: ImageRenderOptions) {
   return (tree: unknown) => {
     const root = tree as {children?: HastNode[]};
     if (Array.isArray(root.children)) {
-      // 传 root 本身，不要另包一层对象：改写结果要写回这棵树的 children。
+      // 直接传入 root 节点引用，以便将转换后的子节点数组写回根节点的 children。
       transformChildren(root as {children: HastNode[]}, options);
     }
   };

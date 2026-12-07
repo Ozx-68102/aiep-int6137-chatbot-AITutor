@@ -21,8 +21,7 @@ from server.types import ProfileResponse, ProfileUpdate
 router = APIRouter()
 
 _NO_AVATAR = "当前账号未设置自定义头像"
-# 默认头像在前端的静态资源里：/avatar-default.svg。后端不复制一份，
-# 两份一样的图迟早会走偏。
+# 默认头像直接引用前端静态资源路径 /avatar-default.svg，不在后端重复维护静态副本。
 _DEFAULT_AVATAR_URL = "/avatar-default.svg"
 
 
@@ -55,7 +54,7 @@ def upload_avatar(
 ) -> ProfileResponse:
     with db_session() as session:
         account = account_from_cookie(session, login_cookie)
-        # 只读上限加一的字节：超了直接退回去，不把它整个读进内存。
+        # 最多读取上限加 1 字节：超限时由 normalize 拒绝，避免将超大文件完整读入内存。
         data = file.file.read(avatar_image.MAX_UPLOAD_BYTES + 1)
         try:
             account.avatar = avatar_image.normalize(data)
@@ -77,8 +76,8 @@ def read_avatar(
         raise HTTPException(status.HTTP_404_NOT_FOUND, _NO_AVATAR)
 
     etag = f'"{_avatar_version(data)}"'
-    # 条件请求：浏览器缓存里的 ETag 和当前一致，说明图没变，回 304
-    # 不带 body，省一次图片传输。不匹配就走下面的原逻辑。
+    # 处理 HTTP 条件请求：若客户端缓存的 ETag 与当前头像哈希一致，直接返回 304，
+    # 省略响应正文传输；否则返回完整 PNG 数据。
     if _etag_matches(if_none_match, etag):
         return Response(
             status_code=status.HTTP_304_NOT_MODIFIED,
@@ -96,19 +95,19 @@ def read_avatar(
 
 
 def _etag_matches(if_none_match: str | None, etag: str) -> bool:
-    """If-None-Match 里有没有和当前 ETag 等值的项（忽略 W/ 前缀和引号）。"""
+    """判断 If-None-Match 中是否包含与当前 ETag 相等的标识（忽略 W/ 前缀与双引号）。"""
     if if_none_match is None:
         return False
     if if_none_match.strip() == "*":
-        # 星号按 HTTP 语义匹配任何当前表示。
+        # 通配符 * 按 HTTP 规范匹配任意当前实体表示。
         return True
     current = _strip_etag(etag)
-    # 逗号分隔的多个值逐个比对；ETag 值本身不含逗号，直接 split 就够。
+    # 按逗号拆分多个候选 ETag 逐一比对（本服务生成的十六进制哈希不含逗号）。
     return any(_strip_etag(item) == current for item in if_none_match.split(","))
 
 
 def _strip_etag(value: str) -> str:
-    """去掉弱校验前缀和引号，留下可比较的裸值。"""
+    """剥离可选的弱校验前缀 W/ 与首尾双引号，提取用于比对的哈希字符串。"""
     value = value.strip()
     if value[:2].upper() == "W/":
         value = value[2:].strip()

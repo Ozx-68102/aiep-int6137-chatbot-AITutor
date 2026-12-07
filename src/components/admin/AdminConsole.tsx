@@ -27,11 +27,11 @@ import {ConfirmResetPassword} from './ConfirmResetPassword.tsx';
 import {NewPasswordPanel} from './NewPasswordPanel.tsx';
 
 /**
- * 管理员控制台：地址是 /admin 时整页渲染，跟聊天侧完全无关——
- * 不拉取 /api/profile、不进聊天视图，登录态是 admin_login cookie 自己的。
+ * 管理员控制台：路径为 /admin 时整页独立渲染，与聊天侧互不共享状态，
+ * 不请求 /api/profile，不进入聊天视图，登录态由独立的 admin_login cookie 维护。
  *
- * 挂载时先拉取一次账号列表：cookie 还有效就直接进列表，401 就显示登录表单。
- * 语言照登录页在没有账号信息时的做法：本地记过就用记的，没有就随系统。
+ * 组件挂载时先请求一次账号列表：cookie 有效则直接渲染列表，返回 401 则显示登录表单。
+ * 界面语言优先读取本地缓存记录，无缓存时跟随系统语言。
  */
 export function AdminConsole() {
   const [locale] = useState<Locale>(() => readCachedProfile()?.locale ?? localeFromSystem());
@@ -48,16 +48,16 @@ export function AdminConsole() {
   const [resetResult, setResetResult] = useState<ResetPasswordResult | null>(null);
   const [refreshBusy, setRefreshBusy] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
-  // 「修改我的密码」弹窗（纯自助入口，服务器端不对控制台做强制改密）。
+  // 「修改我的密码」弹窗（自助修改入口，服务端不对控制台执行强制修改密码）。
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
-  // 本页这次登录的管理员用户名：改密弹窗的强度表用它查「密码含用户名」。
-  // 挂载时靠 cookie 恢复登录的话拿不到（接口不回「我是谁」），就 null。
+  // 本次在页面内登录的管理员用户名，供修改密码弹窗校验密码是否包含用户名。
+  // 若挂载时通过已有 cookie 恢复会话，列表接口不返回当前管理员身份，此时保持为 null。
   const [adminUsername, setAdminUsername] = useState<string | null>(null);
-  // 登录表单上方的中性提示（改密成功后「请用新密码重新登录」）。
+  // 登录表单上方的中性状态提示（修改密码成功后提示使用新密码重新登录）。
   const [loginNotice, setLoginNotice] = useState<string | null>(null);
 
-  // lang 和标签页标题走 useDocumentMeta（O8：与 ChatApp 的同款效果去重）；
-  // 控制台整页独立，标题带上页面名（N11）。
+  // 通过 useDocumentMeta 同步页面 lang 属性与标签页标题；
+  // 控制台为独立页面，标题附带控制台名称。
   useDocumentMeta(locale, text.adminConsole);
 
   useEffect(() => {
@@ -76,7 +76,7 @@ export function AdminConsole() {
         }
         setChecking(false);
         if (error instanceof ApiError && error.status === 401) {
-          // 没登录：显示登录表单，不算错误。
+          // 未登录时显示登录表单，不作为错误处理。
           return;
         }
         setLoginError(explain(error, locale, translations[locale].connectionError));
@@ -87,7 +87,7 @@ export function AdminConsole() {
     };
   }, [locale]);
 
-  /** 手动刷新：重新拉取账号表，出错就显示在表格上方的警示行里。 */
+  /** 手动刷新：重新请求账号列表，失败时在表格上方显示错误提示。 */
   async function refreshAccounts() {
     if (refreshBusy) {
       return;
@@ -98,7 +98,7 @@ export function AdminConsole() {
       setAccounts(await fetchAdminAccounts());
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
-        // 登录过期：带着服务器给的说法回登录表单。
+        // 会话失效：返回登录表单并显示本地化的会话过期提示。
         enterLoginForm(sessionExpiredText(error, locale));
         return;
       }
@@ -108,8 +108,8 @@ export function AdminConsole() {
     }
   }
 
-  // 轮询的每个周期要读到最新的对话框与手动刷新状态：渲染期间写 ref 被禁止，
-  // 所以放进效果里镜像（和 use-session-actions 的 depsRef 同一做法）。
+  // 轮询回调需要读取最新的弹窗与手动刷新状态；React 禁止在渲染期间写入 ref，
+  // 因此在 useEffect 中同步该引用（与 use-session-actions 的 depsRef 一致）。
   const pollSkipRef = useRef({dialogOpen: false, refreshBusy: false});
   useEffect(() => {
     pollSkipRef.current = {
@@ -119,14 +119,13 @@ export function AdminConsole() {
     };
   });
 
-  // 自动轮询：账号列表打开（即已登录）时，每 30 秒静默重新拉取一次。
-  // 以下情况跳过这个周期，且都不动管理员的本地交互态：
-  // - document.hidden：页面没人看，刷新没有意义；恢复可见后下一个周期自然继续；
-  // - 任何对话框/面板开着（退出确认、重置密码确认、新密码面板）：
-  //   别把管理员正在做的事刷掉，等全部关上再说；
-  // - 手动刷新正在进行：避免两个请求并发互相覆盖。
-  // 静默合并：成功就整表替换数据，不弹提示；失败（包括 401）什么都不做，
-  // 等下一个周期或手动刷新——登录态真过期了，会由管理员下一次显式操作处理。
+  // 自动轮询：已登录并展示账号列表时，每 30 秒静默拉取一次最新列表。
+  // 遇到以下任一情况时跳过当次轮询，保持当前界面的本地交互状态：
+  // - document.hidden 为真：标签页处于后台不可见状态，恢复可见后在后续周期继续；
+  // - 任意弹窗打开（退出确认、重置密码确认、新密码展示、修改密码）：避免刷新干扰正在进行的操作；
+  // - 手动刷新正在进行：避免并发请求互相覆盖结果。
+  // 请求成功后静默更新列表数据，不弹出提示；请求失败（含 401）时静默忽略，
+  // 留待下一轮询周期或管理员下一次显式操作时再处理会话状态。
   const accountsOpen = accounts !== null;
   useEffect(() => {
     if (!accountsOpen) {
@@ -148,7 +147,7 @@ export function AdminConsole() {
           }
         },
         () => {
-          // 静默轮询：失败不打扰管理员。
+          // 静默轮询失败时不弹出错误提示。
         },
       );
     }, 30000);
@@ -164,7 +163,7 @@ export function AdminConsole() {
     turnstileToken: string,
   ): Promise<LoginOutcome> {
     if (loginBusy) {
-      // 不可达：busy 期间按钮是禁用的。保底返回值按锁表单处理，安全方向。
+      // 防御性返回：loginBusy 期间提交按钮已禁用，此处按失败状态处理以保持表单锁定。
       return 'failure';
     }
     setLoginBusy(true);
@@ -176,8 +175,8 @@ export function AdminConsole() {
       setAccounts(await fetchAdminAccounts());
       return 'ok';
     } catch (error) {
-      // 401（密码不对）、403（这个账号不是管理员）都带着中文 detail：简中
-      // 原样显示，英文/繁中优先按状态码映射（裁决规则见 src/api/failure.ts）。
+      // 401（密码错误）与 403（非管理员账号）均携带后端中文 detail：简中界面
+      // 原样显示，英文与繁中界面优先按状态码映射本地化文案（规则见 src/api/failure.ts）。
       setLoginError(explain(error, locale, text.connectionError));
       return connectionFailure(error) ? 'connection' : 'failure';
     } finally {
@@ -185,7 +184,7 @@ export function AdminConsole() {
     }
   }
 
-  /** 退出登录留在控制台的登录表单，不回聊天页。 */
+  /** 退出登录后停留在控制台登录表单，不跳转至聊天页。 */
   async function signOut() {
     if (logoutBusy) {
       return;
@@ -197,7 +196,7 @@ export function AdminConsole() {
       enterLoginForm(null);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
-        // cookie 已经无效：本来就没登录，直接当作退出了。
+        // cookie 已失效，直接切回未登录表单状态。
         enterLoginForm(null);
         return;
       }
@@ -220,7 +219,7 @@ export function AdminConsole() {
     setLoginError(detail);
   }
 
-  /** 确认弹窗里点「重置密码」。返回 true 表示弹窗可以关了。 */
+  /** 确认重置密码，返回 true 表示调用方可以关闭确认弹窗。 */
   async function confirmReset(): Promise<boolean> {
     if (resetUsername === null) {
       return false;
@@ -233,11 +232,11 @@ export function AdminConsole() {
       return true;
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
-        // 登录过期：关掉弹窗，带着服务器给的说法回登录表单。
+        // 会话失效：关闭弹窗，返回登录表单并显示本地化的会话过期提示。
         enterLoginForm(sessionExpiredText(error, locale));
         return true;
       }
-      // 404「找不到这个账号」这类错误显示在弹窗里，名单原样留着。
+      // 404（账号不存在）等错误在当前弹窗内显示，保留背后的账号列表。
       setResetError(explain(error, locale, text.connectionError));
       return false;
     }
@@ -316,7 +315,7 @@ export function AdminConsole() {
           <span>{refreshError}</span>
         </p>
       ) : null}
-      {/* 账号表全量渲染，不做分页：账号数上百再考虑后端分页。 */}
+      {/* 账号规模较小时直接全量渲染表格，暂不分页。 */}
       <div className="card overflow-x-auto border border-base-300 bg-base-100">
         <table className="table table-zebra">
           <thead>
@@ -385,13 +384,13 @@ export function AdminConsole() {
           setChangePasswordOpen(false);
         }}
         onSuccess={() => {
-          // 成功即吊销该账号全部登录（含控制台自己这条），cookie 已被服务器
-          // 清掉：回登录界面，带一条「请用新密码重新登录」的提示。
+          // 修改密码成功后服务端会注销该账号的全部会话并清除 cookie，
+          // 此处切回登录界面并提示使用新密码重新登录。
           enterLoginForm(null);
           setLoginNotice(text.passwordChanged);
         }}
         onReLogin={(detail) => {
-          // 登录态已失效：回登录界面，带上服务器给的说法。
+          // 会话已失效：切回登录界面并显示会话过期提示。
           enterLoginForm(detail);
         }}
       />

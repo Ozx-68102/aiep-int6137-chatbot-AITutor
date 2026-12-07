@@ -2,7 +2,7 @@ import {useState} from 'react';
 import {defaultAvatarUrl} from '../../api/profile.ts';
 
 /**
- * 头像。地址拿不到或者加载失败，就退回默认那张。
+ * 用户头像展示组件：未提供有效地址或图片加载失败时回退至默认头像。
  */
 export function AvatarImage({
   src,
@@ -13,7 +13,7 @@ export function AvatarImage({
   alt: string;
   className?: string;
 }) {
-  // 记下哪个地址加载失败过。换了地址自然就不算失败，不用另外重置。
+  // 记录加载失败的图片地址；当传入的 src 变化时自动解除失败回退状态，无需额外重置。
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const url = !src || failedSrc === src ? defaultAvatarUrl : src;
 

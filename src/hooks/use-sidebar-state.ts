@@ -2,21 +2,21 @@ import {useEffect, useRef, useState} from 'react';
 import {narrowScreenNow, useNarrowScreen} from './use-narrow-screen.ts';
 
 /**
- * 侧边栏的开合状态：窄屏上自动收起（收起后是浮层），窗口拉宽按用户
- * 之前的偏好恢复；用户在宽屏上手动开合会更新这个偏好。
+ * 侧边栏展开与收起状态管理：窄屏视口下自动收起（展开时以浮层形式显示），
+ * 视口恢复为宽屏时按用户此前的宽屏偏好恢复；用户在宽屏下手动展开或收起时同步更新该偏好。
  */
 export function useSidebarState() {
-  // 初始的宽窄判断与 useNarrowScreen 共用同一个断点查询串：改断点只改一处。
+  // 初始宽窄屏判断与 useNarrowScreen 共用同一媒体查询断点。
   const [sidebarOpen, setSidebarOpen] = useState(() => !narrowScreenNow());
-  // 用户在宽屏上想看到的侧边栏状态。窄屏自动收起只是临时的，不改它。
+  // 记录用户在宽屏视口下的侧边栏展开偏好，窄屏自动收起时不修改该值。
   const sidebarWanted = useRef(sidebarOpen);
   const narrow = useNarrowScreen(() => {
-    // 窄屏自动收起：不改用户的偏好，窗口拉宽之后按偏好恢复。
+    // 进入窄屏视口时自动收起侧边栏，保留宽屏偏好以便窗口变宽后恢复。
     setSidebarOpen(false);
   });
 
   useEffect(() => {
-    // 窗口从窄变宽：按用户之前的偏好把侧边栏恢复回去。
+    // 视口从窄屏切换回宽屏时，按用户保存的宽屏偏好恢复侧边栏状态。
     if (!narrow) {
       setSidebarOpen(sidebarWanted.current);
     }
@@ -28,7 +28,7 @@ export function useSidebarState() {
   }
 
   function closeSidebar() {
-    // 窄屏上侧边栏是浮层，关掉它不代表用户想在宽屏上也收起。
+    // 窄屏下侧边栏为临时浮层，关闭浮层不修改宽屏下的展开偏好。
     if (!narrow) {
       sidebarWanted.current = false;
     }

@@ -10,8 +10,8 @@ _INITIAL_USERNAME = "test01"
 _INITIAL_PASSWORD = "test01"
 _INITIAL_LOCALE = "zh-CN"
 
-# 控制台预设的 admin/admin 是系统初始口令，跟聊天侧的 test01/test01
-# 一样豁免密码策略，依据见 docs/PARENT_PORTAL_PRIVACY.md。
+# 控制台预设的 admin/admin 为系统初始引导账号，与聊天端初始账号 test01/test01
+# 同样豁免常规密码长度策略（详见 docs/PARENT_PORTAL_PRIVACY.md）。
 _CONSOLE_USERNAME = "admin"
 _CONSOLE_PASSWORD = "admin"
 
@@ -38,12 +38,10 @@ def _ensure_avatar_column(engine: Engine) -> None:
 
 
 def _ensure_role_column(engine: Engine) -> None:
-    """给 account 补 role 列。
+    """为存量数据库的 account 表补充 role 列与取值检查约束。
 
-    已有行的 role 一律填 chat：这张表里现在只有聊天账号，控制台的管理员
-    账号是后面那批活的事（docs/ACCOUNT_MANAGEMENT.md 的顺序第 4 步）。
-    约束单独加：ADD COLUMN 带 CHECK 在 PostgreSQL 里会把整张表扫一遍验，
-    拆成两步则新列有默认值、约束只对新写的行生效。
+    存量记录默认赋值为 chat。先执行带默认值的 ADD COLUMN，再单独添加 CHECK 约束，
+    避免单条 ADD COLUMN ... CHECK 语句在 PostgreSQL 中触发全表扫描校验。
     """
     columns = {column["name"] for column in inspect(engine).get_columns("account")}
     if "role" in columns:
@@ -105,11 +103,11 @@ def _ensure_login_token_expiry(engine: Engine) -> None:
 
 
 def _ensure_initial_account(session: Session) -> None:
-    """建初始的聊天账号（test01/test01）。
+    """初始化聊天端预设测试账号（test01/test01）。
 
-    这个账号原来叫 admin，现在 admin 留给控制台的管理员，聊天侧的
-    初始账号改叫 test01。这里只认用户名：查得到 test01 就直接返回，
-    所以旧数据库改过名之后再跑 init，不会重复创建账号，也不动已有的密码。
+    该初始账号早期曾使用 admin 作为用户名；admin 现预留给管理员控制台使用，
+    聊天端初始账号固定为 test01。本函数按用户名查询幂等判断：若已存在同名账号
+    则直接返回，不会重复创建或覆盖已有密码哈希。
     """
     statement = select(Account).where(Account.username == _INITIAL_USERNAME)
     existing = session.scalar(statement)
@@ -121,7 +119,7 @@ def _ensure_initial_account(session: Session) -> None:
             id=uuid4(),
             username=_INITIAL_USERNAME,
             password_hash=PasswordHasher().hash(_INITIAL_PASSWORD),
-            # 预设口令是公开硬编码的，第一次登录就得改掉。
+            # 系统公开初始口令须在首次登录后修改。
             must_change_password=True,
             language_setting=LanguageSetting(locale=_INITIAL_LOCALE),
         ),
@@ -129,12 +127,11 @@ def _ensure_initial_account(session: Session) -> None:
 
 
 def _ensure_console_admin(session: Session) -> None:
-    """建控制台的管理员账号（admin/admin）。
+    """初始化管理员控制台预设账号（admin/admin）。
 
-    先看有没有 role 是 admin 的账号，有就什么都不做；再看用户名
-    admin 是不是被占着——被聊天账号占着也不动它，不擅自改角色，
-    改名过的旧数据库跑 init 就走到这里返回，不会重复创建账号。
-    两头都没有才新建一个管理员账号。
+    先检查库中是否已存在 role 为 admin 的管理员账号，若存在则跳过；再检查用户名 admin
+    是否已被存量聊天账号占用，若已占用同样保持现状而不覆盖其角色。仅当两者均不存在时
+    新建默认管理员账号。
     """
     statement = select(Account).where(Account.role == "admin")
     if session.scalar(statement) is not None:
@@ -150,9 +147,8 @@ def _ensure_console_admin(session: Session) -> None:
             username=_CONSOLE_USERNAME,
             password_hash=PasswordHasher().hash(_CONSOLE_PASSWORD),
             role="admin",
-            # 同上：预设的 admin/admin 必须改掉。控制台那侧不强制
-            # 执行这个标记（维护者的永久决定，见 routes/admin.py 的
-            # 注释），但标要照打。
+            # 预设的初始口令同样置位强制改密标记。管理员控制台接口不强制拦截该标记
+            # （详见 routes/admin.py 说明），但仍在账号记录上保留初始状态标记。
             must_change_password=True,
             language_setting=LanguageSetting(locale=_INITIAL_LOCALE),
         ),

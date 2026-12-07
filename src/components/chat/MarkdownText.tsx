@@ -12,9 +12,8 @@ import {type MessageImage, rehypeMessageImages} from './image-marks.ts';
 
 type HighlighterModule = typeof import('./highlighter.ts');
 
-// 模块级单例 promise：高亮 chunk 最多加载一次，第一个命中已注册语言的
-// 代码块渲染时才触发（独立 chunk，不进主包）。加载失败把单例放回 null，
-// 下一个代码块再试；失败的代码块保持纯文本样子。
+// 模块级加载单例：语法高亮动态分包仅在首次渲染已注册语言的代码块时按需加载（独立分包，不计入首屏主包）。
+// 若加载失败则重置为 null 以便后续重试，加载完成前或失败时代码块保持普通 <pre> 纯文本样式。
 let highlighterPromise: Promise<HighlighterModule> | null = null;
 
 function loadHighlighter(): Promise<HighlighterModule> {
@@ -27,13 +26,12 @@ function loadHighlighter(): Promise<HighlighterModule> {
   return highlighterPromise;
 }
 
-// 已注册的语言，跟 highlighter.ts 的注册清单保持一致（那份在动态 chunk
-// 里，决定「要不要加载它」的这份必须静态可达）。className="language-xxx"
-// 没命中的一律原样 <pre> 纯文本渲染。
+// 支持语法高亮的语言集合，与 highlighter.ts 中的注册列表保持同步（此处在主包内静态维护，
+// 用于在加载动态分包前判断是否需要触发加载）；未命中的语言直接以原生 <pre> 渲染。
 const HIGHLIGHT_LANGUAGES = new Set(['python', 'javascript', 'typescript', 'java']);
 
-// 高亮输出的深色底跟现状一致：对齐 markdown.css 的 .markdown pre
-// （stone-900 底、同样的圆角、内边距和字号），token 颜色由 one-dark 主题给。
+// 语法高亮容器的内联样式：背景色、圆角、内边距与字号均与 markdown.css 中的 .markdown pre 对齐，
+// 词法标记配色由 one-dark 主题提供。
 const HIGHLIGHT_CUSTOM_STYLE: Record<string, unknown> = {
   backgroundColor: 'var(--color-stone-900)',
   margin: 0,
@@ -43,7 +41,7 @@ const HIGHLIGHT_CUSTOM_STYLE: Record<string, unknown> = {
   lineHeight: 1.5,
 };
 
-/** 代码块的语言：从子树里 <code> 的 className="language-xxx" 认。 */
+/** 从代码块子节点的 className="language-xxx" 中提取语言标识。 */
 function codeLanguage(children: ReactNode): string | null {
   const items = Array.isArray(children) ? children : [children];
   for (const item of items) {
@@ -77,10 +75,8 @@ function nodeText(node: ReactNode): string {
 }
 
 /**
- * 代码块：外面包一层相对定位的容器，右上角一个复制按钮；命中已注册语言
- * 且高亮 chunk 已加载时用 react-syntax-highlighter 渲染，否则原样 <pre>
- * （由 markdown.css 提供深色底样式）。流式期间未闭合的代码块也会早早
- * 出现复制按钮，不影响使用。
+ * 代码块渲染组件：外层为相对定位容器，右上角提供复制按钮；当语言命中已注册集合且高亮分包已就绪时
+ * 使用 react-syntax-highlighter 渲染，其余情况回退为原生 <pre>（由 markdown.css 提供深色背景样式）。
  */
 function CodeBlock({
   children,
@@ -116,7 +112,7 @@ function CodeBlock({
         }
       },
       () => {
-        // chunk 加载不出来就保持纯文本：没有高亮总比整段回答崩溃好。
+        // 语法高亮分包加载失败时静默降级为原生 <pre> 纯文本代码块展示。
       },
     );
     return () => {
@@ -127,14 +123,14 @@ function CodeBlock({
     try {
       await navigator.clipboard.writeText(nodeText(children));
     } catch {
-      // clipboard 不可用/没权限时静默失败（本部署 https/localhost，正常可用）。
+      // 剪贴板 API 不可用或无权限时静默返回（HTTPS 与 localhost 环境下可正常调用）。
       return;
     }
     setCopied(true);
     if (copyTimer.current !== null) {
       window.clearTimeout(copyTimer.current);
     }
-    // 1.5 秒后还原：icon 和文字都回到「复制」。
+    // 1.5 秒后自动复位复制状态与按钮图标。
     copyTimer.current = window.setTimeout(() => {
       setCopied(false);
     }, 1500);
@@ -171,11 +167,9 @@ function CodeBlock({
 }
 
 /**
- * 图片地址的放行规则：普通链接继续用 Markdown 库默认那一套（http、https、mailto
- * 这些），只有图片多开一个口子，而且只认校验过的内嵌 SVG。
- *
- * 校验在 message-body.ts 里做（解码、解析、清理、重新编码），这里拿到的是清理后的
- * 地址；地址不在这条白名单里的直接清空，页面上不会去请求任何外部图片。
+ * Markdown URL 安全转换规则：普通超链接沿用 react-markdown 默认协议白名单（http、https、mailto 等）；
+ * 图片 src 属性仅放行经 message-body.ts 校验、净化并重新编码的内嵌 SVG data URL（data:image/svg+xml;base64,），
+ * 其余图片地址一律置空，确保前端不向外部地址发起图片请求。
  */
 function imageUrlTransform(value: string, key: string): string {
   if (key === 'src') {
@@ -185,19 +179,19 @@ function imageUrlTransform(value: string, key: string): string {
 }
 
 /**
- * 助手回答里的 Markdown。
+ * 助手消息的 Markdown 富文本渲染组件。
  *
- * markdown 库默认不解析原始 HTML（HTML 会当文字显示），链接和图片的地址也只放行
- * http、https、mailto 这些协议，所以不用额外做转义。
+ * 安全策略：react-markdown 默认不解析原始 HTML 标签（直接按纯文本转义输出），超链接与图片地址通过
+ * imageUrlTransform 执行协议白名单过滤。
  *
- * 公式用 remark-math 认出 `$...$` 和 `$$...$$`，再由 rehype-katex 排出来。
- * 公式写错时 KaTeX 会把原文显示出来，出错颜色跟正文一样，不另外标红。
+ * 数学公式：由 remark-math 识别 `$...$` 与 `$$...$$`，再由 rehype-katex 排版渲染；
+ * 语法有误的公式保持原文本输出，颜色继承正文颜色（currentColor）。
  *
- * 代码块（pre）换成 CodeBlock：右上角复制按钮 + 按需加载的语法高亮。
+ * 代码块：自定义 pre 节点映射为 CodeBlock，提供右上角一键复制与按需加载的语法高亮。
  *
- * 图片：上游把内嵌图写成 `![说明](data:image/svg+xml;base64,…)`。原文在
- * message-body.ts 里换成了占位标记，这里由 rehypeMessageImages 把标记变回图片，
- * 说明文字渲染成灰色小字挂在图片下方。打字机把地址排除在播放之外就是靠这一层。
+ * 内嵌图片与图表：message-body.ts 预先将内嵌 SVG 图片与 ```echarts 代码块替换为私有区占位标记，
+ * 此处分别通过 rehypeMessageImages 与 rehypeMessageCharts 插件将占位标记还原为图片（含下方说明文字）与图表容器，
+ * 从而在打字机渐进播放阶段跳过长串 Base64 数据与 JSON 配置文本。
  */
 export const MarkdownText = memo(function MarkdownText({
   text,
@@ -215,33 +209,32 @@ export const MarkdownText = memo(function MarkdownText({
   onChartReady,
 }: {
   text: string;
-  /** 代码块复制按钮的文字（i18n copy / copied）。 */
+  /** 代码块复制按钮的文案（对应 i18n copy / copied）。 */
   copyLabel: string;
   copiedLabel: string;
-  /** 消息里的图片（message-body.ts 拆出来的，按标记编号排列）。 */
+  /** 消息内提取出的图片列表（由 message-body.ts 按占位标记序号排列）。 */
   images?: readonly MessageImage[];
-  /** 图片显不显示：打字机还在放的时候只显示灰色说明，放完才是 true。 */
+  /** 是否渲染图片主体：打字机渐进播放期间为 false（仅展示图片说明文字），文字播放完毕后设为 true。 */
   showImages?: boolean;
-  /** 没有说明文字时图片的替代文字（i18n image）。 */
+  /** 图片无说明文字时的无障碍替代文本（对应 i18n image）。 */
   imageLabel?: string;
-  /** 图片没通过校验时的提示（i18n imageUnavailable）。 */
+  /** 图片未通过安全校验时的提示文本（对应 i18n imageUnavailable）。 */
   imageUnavailableLabel?: string;
-  /** 图片加载完长高了：滚动容器贴底时靠它继续跟随（不贴底就保持阅读位置）。 */
+  /** 图片解码加载完成导致布局高度更新时的回调，供处于底部的滚动容器同步跟随。 */
   onImageLoad?: () => void;
-  /** 消息里的 ECharts 图表（message-body.ts 拆出来的，按标记编号排列）。 */
+  /** 消息内提取出的 ECharts 图表列表（由 message-body.ts 按占位标记序号排列）。 */
   charts?: readonly MessageChart[];
-  /** 图表显不显示：和 showImages 一样，打字机放完才是 true。 */
+  /** 是否渲染图表主体：与 showImages 一致，待文字播放完毕后设为 true。 */
   showCharts?: boolean;
-  /** 配置里没有读屏描述时图表的替代文字（i18n chart）。 */
+  /** 图表配置未包含无障碍描述时的默认替代文本（对应 i18n chart）。 */
   chartLabel?: string;
-  /** 图表没通过校验或没画出来时的提示（i18n chartUnavailable）。 */
+  /** 图表配置校验未通过或渲染异常时的提示文本（对应 i18n chartUnavailable）。 */
   chartUnavailableLabel?: string;
-  /** 图表画完长高了：滚动容器贴底时靠它继续跟随。 */
+  /** 图表初次渲染完成且尺寸确定后的回调，供处于底部的滚动容器同步跟随。 */
   onChartReady?: () => void;
 }) {
-  // 组件表：链接在新窗口打开；图片只认校验过的内嵌 SVG，其余地址清空；表格外面套
-  // 一层可以横着滚；代码块进 CodeBlock。复制按钮的文案跟着语言环境走，
-  // 所以表按 labels memo 一份，不放在模块级。
+  // 自定义节点映射表：外部链接在新标签页打开；图片仅渲染通过校验的内嵌 SVG；表格外层包裹横向滚动容器；
+  // 代码块使用 CodeBlock。因按钮与提示文案随当前界面语言变化，使用 useMemo 按依赖缓存映射对象。
   const components = useMemo<Components>(
     () => ({
       a({href, children}) {
@@ -252,15 +245,15 @@ export const MarkdownText = memo(function MarkdownText({
         );
       },
       img({src, alt, width, height}) {
-        // 地址在这一层之前已经被 imageUrlTransform 清过；空地址说明图片没通过校验
-        // 或者根本不是内嵌 SVG，此时不画空的 <img>，只把说明文字留下。
+        // src 已预先由 imageUrlTransform 过滤；若为空字符串表示图片未通过校验或非内嵌 SVG，
+        // 此时不渲染空 <img> 节点，仅保留说明文字。
         if (src === undefined || src === '') {
           return alt === undefined || alt === '' ? null : (
             <span className="chat-image-failed">{alt}</span>
           );
         }
-        // 宽高交给浏览器先占位（CSS 的 max-width: 100% 会把它压进气泡），
-        // 图片加载完那一帧才不会把下面的内容顶一下。
+        // 传入固有宽高比参数以便浏览器在解码前预留占位空间（配合 CSS max-width: 100% 适配气泡宽度），
+        // 避免图片加载完成时发生布局偏移。
         return (
           <img
             className="chat-image"
@@ -273,11 +266,11 @@ export const MarkdownText = memo(function MarkdownText({
           />
         );
       },
-      // 图表占位（chart-marks.ts 改写出来的、带 data-chart-index 的 div）：按编号取校验过
-      // 的配置来画。别的 div 原样输出。
+      // 识别由 chart-marks.ts 生成的图表占位 div（带 data-chart-index 属性），按序号读取已校验配置渲染图表；
+      // 其他普通 div 原样输出。
       div({node, children, ...rest}) {
-        // 节点是 chart-marks.ts 手工构造的，属性名保持原样的 data-chart-index
-        // （只有经过 HTML 解析的节点才会被规范成 dataChartIndex）。
+        // 该 HAST 节点由 chart-marks.ts 直接构造，属性名保持短横线格式 data-chart-index
+        // （未经 HTML 解析器转换为驼峰 dataChartIndex）。
         const raw = node?.properties?.['data-chart-index'];
         if (typeof raw !== 'number') {
           return <div {...rest}>{children}</div>;
@@ -313,7 +306,7 @@ export const MarkdownText = memo(function MarkdownText({
     }),
     [copyLabel, copiedLabel, onImageLoad, charts, chartLabel, chartUnavailableLabel, onChartReady],
   );
-  // 只带图片标记的文本才走改写插件：没有图片时插件不挂，渲染路径跟以前完全一样。
+  // 配置 rehype 插件链：依次执行 KaTeX 公式渲染、图片占位标记还原与图表占位标记还原。
   const rehypePlugins = useMemo<PluggableList>(
     () => [
       [rehypeKatex, {errorColor: 'currentColor'}],

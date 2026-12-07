@@ -42,17 +42,13 @@ def new_token(session: Session, account: Account) -> str:
 def renew_login_token(
     session: Session, login_cookie: str | None
 ) -> tuple[UUID, bool] | None:
-    """校验加续期合成一条 SQL：还没过期就续期，把账号 id 和该账号的
-    must_change_password 标记一起带回来。
+    """单条 SQL 原子完成登录令牌校验与续期，并返回账号主键及强制改密标记。
 
-    原来是 SELECT 查到行、ORM 再写回 expires_at，一件事跑两趟；现在
-    UPDATE ... WHERE expires_at > now() RETURNING 一趟做完。WHERE 里带上
-    关联 account 的条件，PostgreSQL 就把这条 UPDATE 渲染成
-    UPDATE login_token SET ... FROM account WHERE ...，RETURNING 顺带
-    account 上的标记列——还是一轮数据库往返，不加第二次查询。
-    令牌不存在或者已经过期都返回 None——401 的语义留在调用方，不变。
-    synchronize_session=False：会话里不会挂着 LoginToken 对象，不需要同步，
-    也省掉 auto 策略先做的那次 SELECT。
+    通过 UPDATE ... WHERE expires_at > now() RETURNING 单次往返替代先查后写；
+    WHERE 子句关联 account 表后，由 PostgreSQL 编译为带 FROM account 的 UPDATE，
+    通过 RETURNING 直接带回 account.must_change_password 列，无需附加第二次查询。
+    当令牌不存在或已过期时统一返回 None，由调用方负责构造 401 响应。
+    synchronize_session=False 可跳过会话内对象状态同步及前置 SELECT 查询。
     """
     if login_cookie is None or login_cookie == "":
         return None
@@ -74,16 +70,15 @@ def renew_login_token(
 
 
 def renew_cookie_token(login_cookie: str) -> tuple[UUID, bool] | None:
-    """中间件那一份：自己开会话，校验加续期，把账号 id 和标记带回来。"""
+    """供请求中间件调用的独立会话封装：开启数据库事务执行令牌校验与续期，返回账号主键及强制改密标记。"""
     with db_session() as session:
         return renew_login_token(session, login_cookie)
 
 
 def revoke_login_token(session: Session, login_cookie: str | None) -> bool:
-    """退出登录：一条 DELETE ... RETURNING 删掉这个还没过期的令牌。
+    """吊销单张未过期的登录令牌（用于主动退出登录），返回是否成功删除有效记录。
 
-    查不到或者已经过期都算没登录（过期的行交给周期清扫）；
-    返回删没删到行。
+    令牌不存在或已过期时均返回 False（已过期记录交由后台定时任务统一清理）。
     """
     if login_cookie is None or login_cookie == "":
         return False
@@ -100,14 +95,12 @@ def revoke_login_token(session: Session, login_cookie: str | None) -> bool:
 
 
 def _sweep_expired_tokens() -> set[UUID]:
-    """删掉过期令牌，把命中的账号 id 集合带回来。
+    """批量删除已到期的登录令牌，并返回本次被清理令牌所属的去重账号主键集合。
 
-    DELETE 加上 RETURNING account_id：仍是单条语句（仍用
-    ix_login_token_expires_at 索引），循环那边才能给这些账号推
-    「登录态没了」。此前清扫是静默的，页面只能等下一次请求收到 401
-    才发现过期。synchronize_session=False 与 renew_login_token 同理：
-    会话里不挂着 LoginToken 对象，省掉 auto 策略先做的 SELECT。
-    集合天然去重：同一账号一次被扫掉多个令牌，也只推一回。
+    使用单条 DELETE ... RETURNING account_id（命中 ix_login_token_expires_at），
+    以便后台循环在清理完成后向无其他有效令牌的账号推送登录态失效事件。
+    设置 synchronize_session=False 的原因与 renew_login_token 相同；返回集合自动去重，
+    同一账号在单轮清扫中有多张令牌同时到期时仅做一次后续检查。
     """
     with db_session() as session:
         rows = session.execute(
@@ -122,7 +115,7 @@ def _sweep_expired_tokens() -> set[UUID]:
 
 
 def _account_has_live_token(account_id: UUID) -> bool:
-    """这个账号还有没有至少一张没过期的令牌（一条 SELECT EXISTS）。"""
+    """通过 SELECT EXISTS 判断指定账号当前是否仍持有至少一张未过期的有效令牌。"""
     with db_session() as session:
         return bool(
             session.scalar(
@@ -139,24 +132,21 @@ def _account_has_live_token(account_id: UUID) -> bool:
 
 
 async def sweep_expired_tokens_loop() -> None:
-    """周期清扫：启动立刻跑一次，之后每 SWEEP_INTERVAL_SECONDS 一次。
+    """后台过期令牌清扫循环：启动后立即执行，随后按 SWEEP_INTERVAL_SECONDS 周期执行。
 
-    原来这一步挂在请求路径上（每个带令牌的请求都扫一遍全表），现在只在
-    这里跑。失败只记一条、不中止循环：数据库恢复以后下一轮会补上。
-    每轮扫完，对命中的账号逐个检查：只剩一个有效令牌都没有的账号，
-    才推一帧「登录态没了」（reason=expired）——令牌是每台设备一张，
-    一台设备的令牌过期，不能把同账号其它还在登录的设备强制下线
-    （总线见 server/pushbus.py）。
+    将过期令牌清理从常规请求路径（避免每次请求触发全表扫描）移至独立后台任务；
+    单轮清扫异常仅记录警告日志而不终止循环，待数据库恢复后由下一周期继续清理。
+    每轮删除完成后逐一核验受影响账号：由于每台登录设备独立持有一张令牌，仅当该账号名下已无任何
+    有效令牌时，才通过推送总线（server/pushbus.py）广播失效事件（reason=expired），
+    避免因单台设备令牌自然过期而误通知其他仍在有效登录期内的设备。
     """
     while True:
         try:
             swept = await asyncio.to_thread(_sweep_expired_tokens)
-            # 推送放在写进数据库事务提交之后（to_thread 返回即已提交），清扫
-            # 失败就不会误推「过期」；这里已在事件循环线程上，publish
-            # 本身任何线程调都安全。
+            # 事件推送置于数据库删除事务成功提交之后（to_thread 返回即代表事务已提交），
+            # 防止事务回滚时误发过期通知。
             for account_id in swept:
-                # 令牌是每台设备一张：这个账号还有没过期令牌就不推，
-                # 免得把其它还在登录的设备误当成失效强制下线；一个不剩才推。
+                # 仅当该账号已无任何未过期令牌时才推送过期事件，避免影响同账号其他设备。
                 if await asyncio.to_thread(_account_has_live_token, account_id):
                     continue
                 publish(account_id, {"reason": REASON_EXPIRED})

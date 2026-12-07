@@ -1,9 +1,9 @@
-"""给 account 加 must_change_password 列。
+"""为 account 表新增 must_change_password 列。
 
-预设账号（test01、控制台 admin）和控制台「重置密码」生成的密码都是
-系统给的，拿到手的人必须改掉才能继续用：标记由中间件在聊天侧强制
-（middleware.py 的 RefreshLoginCookie），修改密码成功才清掉。存量行一律
-填 false——老账号的密码是自己设过的，不该被追溯锁住。
+系统初始账号（test01、控制台 admin）以及管理员在控制台执行「重置密码」后生成的
+临时密码均需在首次登录后修改：聊天端请求由中间件（middleware.py 的
+RefreshLoginCookie）校验该标记并拦截未改密账号，用户成功修改密码后清除该标记。
+存量账号记录统一默认设为 false，保留原有可正常登录状态。
 
 Revision ID: 0002
 Revises: 0001
@@ -21,8 +21,8 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    # IF NOT EXISTS：create_all 引导出来的新数据库已经有这一列，两条路谁先跑
-    # 都不冲突（规矩见 server/AGENTS.md 的「迁移」一节）。
+    # 使用 IF NOT EXISTS 保证幂等：由 create_all 初始化的新库已包含该列，
+    # 与 Alembic 迁移按任意顺序执行均不会冲突（详见 server/AGENTS.md「迁移」一节）。
     op.execute(
         "ALTER TABLE account ADD COLUMN IF NOT EXISTS must_change_password "
         "boolean NOT NULL DEFAULT false"

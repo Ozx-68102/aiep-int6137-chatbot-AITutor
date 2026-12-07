@@ -6,8 +6,8 @@ import {htmlLang, localeFromSystem} from '../../type/locale.ts';
 type PageBoundaryState = {failed: boolean};
 
 /**
- * 整页的错误边界：渲染真的崩溃了也要给一句话加一个刷新按钮，不白屏。
- * 语言用本地记着的那份；读不到就按系统语言来。
+ * 页面级错误边界（Error Boundary）：捕获未处理的渲染异常时展示错误提示与刷新页面按钮，避免页面白屏。
+ * 提示文案语言优先读取本地缓存记录，无缓存时回退至系统语言。
  */
 export class PageBoundary extends Component<{children: ReactNode}, PageBoundaryState> {
   state: PageBoundaryState = {failed: false};

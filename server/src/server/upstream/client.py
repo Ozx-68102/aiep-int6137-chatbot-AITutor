@@ -1,8 +1,7 @@
-"""上游 FastGPT 客户端的持有者：启动时建立，请求路径按需取用。
+"""上游 FastGPT 客户端实例管理：在应用启动阶段初始化，供各业务路由按需获取。
 
-FastGPT 类本体（连接、超时、鉴权头）和建立函数 open_fastgpt 也在这里。
-接口方法在 chat_api、history_api、feedback_api 三个模块里，组合进
-FastGPT 类；解析和数据类型在 parsing。
+定义 FastGPT 客户端组合类（管理连接池、超时与鉴权头）及工厂函数 open_fastgpt；
+业务接口分别实现于 chat_api、history_api 与 feedback_api，响应解析位于 parsing。
 """
 
 import logging
@@ -34,9 +33,9 @@ def open_fastgpt(settings: Settings) -> FastGPT | None:
     if empty_fastgpt_fields(settings):
         return None
 
-    # 连接超时 10 秒。读超时管着「等上游第一个字节」和「两块字之间」：
-    # 上游实测 0.3 到 5.2 秒，30 秒够用，又不会在上游不吭声时一直挂着。
-    # 这个数可以在 .env 里调（FASTGPT_READ_TIMEOUT_SECONDS），默认 30 秒。
+    # 连接超时设为 10 秒；读取超时约束等待首字节响应及流式相邻数据块的最大间隔。
+    # 上游实测间隔约 0.3 至 5.2 秒，默认 30 秒可覆盖正常耗时并避免无响应时长期阻塞。
+    # 可通过环境变量 FASTGPT_READ_TIMEOUT_SECONDS 调整，默认值为 30 秒。
     client = httpx2.AsyncClient(
         timeout=httpx2.Timeout(10.0, read=settings.fastgpt_read_timeout_seconds),
         headers={
@@ -68,10 +67,10 @@ def require_client() -> FastGPT:
 
 
 def optional_client() -> FastGPT | None:
-    """上游客户端没有就返回 None。
+    """获取当前已初始化的上游客户端实例；若未配置或未初始化则返回 None。
 
-    停止是尽力而为：上游连不上不能让停止接口整个失败，
-    我们自己的状态（Redis 里的停止标记）才是页面要读的数据。
+    供后台尽力而为的上游停止请求使用：当上游未配置或不可用时不阻断本地停止接口返回，
+    前端状态读取以本地 Redis 停止标记为准。
     """
     client = _client
     if not isinstance(client, FastGPT):
@@ -80,7 +79,7 @@ def optional_client() -> FastGPT | None:
 
 
 async def shutdown() -> None:
-    """关掉启动时建立的上游客户端（lifespan 收尾用）。"""
+    """在应用关停阶段关闭底层 HTTP 连接池并清空全局客户端引用（由 lifespan 调用）。"""
     client = _client
     if isinstance(client, FastGPT):
         await client.aclose()

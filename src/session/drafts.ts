@@ -1,11 +1,11 @@
-// 草稿按会话各存各的（N3）：sessionStorage，键名风格对齐 h2bot-unsent
-// （src/session/unsent.ts）。刷新不丢、切会话不互相清。
+// 按会话分别在 sessionStorage 中暂存输入框草稿，键名前缀与 h2bot-unsent（src/session/unsent.ts）保持一致，
+// 刷新页面或切换会话时保留各会话未提交的输入内容。
 //
-// 草稿和 unsent 是两回事：unsent 管「已提交但没送达」（被强制下线存回、登录放回，
-// 恢复时优先于草稿）；草稿只管「输入框里正打着的字」。
+// drafts 与 unsent 职责不同：unsent 保存已点击发送但因会话失效未能送达的提问（重新登录后优先恢复），
+// drafts 保存用户在输入框中尚未提交的编辑内容。
 const prefix = 'h2bot-draft:';
 
-/** 会话 id 对应的草稿键；「新对话」还没有会话 id，用固定后缀 new。 */
+/** 生成指定会话对应的草稿存储键名；尚未创建会话的「新对话」使用固定后缀 new。 */
 export function draftKey(sessionId: string | null): string {
   return prefix + (sessionId ?? 'new');
 }
@@ -26,7 +26,7 @@ export function saveDraft(sessionId: string | null, text: string): void {
       sessionStorage.setItem(draftKey(sessionId), text);
     }
   } catch {
-    // 存不下（隐私模式、配额满）就跳过：草稿丢失不阻塞输入。
+    // sessionStorage 不可用或超出配额时静默忽略，避免阻塞用户输入。
     return;
   }
 }
@@ -39,7 +39,7 @@ export function clearDraft(sessionId: string | null): void {
   }
 }
 
-/** 清空所有会话的草稿：主动退出登录时调用（共用电脑不留半截字）。被强制下线不清。 */
+/** 清空所有会话的本地草稿：用户主动退出登录时调用，避免在公共设备上残留未提交的输入内容；会话被动过期时不清除。 */
 export function clearAllDrafts(): void {
   try {
     const doomed: string[] = [];

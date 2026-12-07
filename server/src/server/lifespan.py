@@ -1,4 +1,4 @@
-"""应用生命周期：建立上游客户端、启动核对、起停过期令牌清扫。"""
+"""应用生命周期管理：初始化上游客户端、执行启动状态核对与后台过期令牌清扫。"""
 
 import asyncio
 import logging
@@ -21,23 +21,21 @@ logger = logging.getLogger("server.lifespan")
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     upstream.set_client(open_fastgpt(load_settings()))
-    # 启动核对：表里卡在 streaming 的行一次标成 failed。单进程前提
-    # （docs/CHAT_STREAM_PROTOCOL.md「单进程前提」一节）：进程重启时不可能有
-    # 「还在写」的轮次，那些行必是卡死的轮次。读时保底修正（history.merge_current_turn）
-    # 同样会降级展示，这里把数据库一次清干净。
+    # 启动状态核对（数据库侧）：将 message 表中残留的 streaming 记录批量标记为 failed。
+    # 基于单进程部署前提（详见 docs/CHAT_STREAM_PROTOCOL.md「单进程前提」一节），
+    # 服务启动时不存在活跃的流式生成轮次，残留的 streaming 记录均为异常中断轮次。
+    # 读取路径（history.merge_current_turn）具备降级展示逻辑，
+    # 此处在启动时统一清理数据库状态。
     stuck = await asyncio.to_thread(chat_log.fail_stuck_rounds)
     if stuck:
         logger.info("启动核对：已将 %d 条残留的 streaming 记录标记为 failed", stuck)
-    # 崩溃窗口清理（启动核对的 Redis 这一侧）：进程上次运行留下的状态、
-    # 轮次编号、半截文字、停止标记，自然过期要 redis_key_ttl_seconds
-    # （现配置 600 秒），这期间 /partial 一直答「还在写」，页面会空等
-    # 一个永远不会来的回答。这里可以无条件清：服务只允许单 worker 运行
-    # （server/AGENTS.md「边界」一节），单进程前提（见
-    # docs/CHAT_STREAM_PROTOCOL.md「单进程前提」一节）下进程刚启动时
-    # 不可能真有一轮在写，前缀下的轮次键必是进程上次运行留下的残留。数据库那侧的核对
-    # （上面的 fail_stuck_rounds）管表里的行，这一步管 Redis 里的键。
-    # 用 SCAN 不用 KEYS，不阻塞 Redis；Redis 是可选加固，清不成
-    # （比如连不通）只记一条警告、不阻止启动，键留给自然过期。
+    # 启动状态核对（Redis 侧）：清理前次服务进程异常退出后残留的轮次状态、轮次编号、
+    # 进行中回复缓存及停止标记。若等待键按 redis_key_ttl_seconds（600 秒）自然过期，
+    # 在此期间 /partial 端点将持续返回 streaming 状态，导致前端长时间等待已终止的轮次。
+    # 本服务固定以单 worker 模式运行（见 server/AGENTS.md「边界」一节与
+    # docs/CHAT_STREAM_PROTOCOL.md「单进程前提」一节），启动时刻不存在活跃轮次，
+    # 可安全清理该前缀下的残留轮次键。清理采用非阻塞的 SCAN 迭代；若 Redis 连接失败，
+    # 仅记录警告日志而不阻断服务启动，残留键交由 TTL 自动过期。
     try:
         removed = await reply_store.clear_leftover_round_keys()
         logger.info("启动清理：已清除 Redis 中残留的 %d 个轮次键", removed)
@@ -45,14 +43,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         logger.warning(
             "启动清理：Redis 连接失败，残留轮次键将依赖 TTL 自动过期", exc_info=True
         )
-    # 单轮占用检查依赖 SET … GET 这个写法（Redis 6.2 起才支持）：
-    # 版本低的 Redis 会对它回语法错误，claim_round 会把它归进
-    # 「Redis 不通就放行」的降级分支，单轮守卫静默失效。这里探测
-    # 一次并记日志（版本不够时高声报警），探测结果不阻止启动。
+    # 单会话并发互斥检查依赖 Redis 6.2 引入的 SET ... GET 原子参数：
+    # 低版本 Redis 会返回语法错误，并被 claim_round 归入 Redis 异常降级放行分支，
+    # 导致单会话并发互斥检查静默失效。此处在启动阶段执行兼容性探测并记录日志，
+    # 不阻断服务启动。
     await reply_store.probe_set_get_support()
-    # 过期令牌的清扫从请求路径挪到这里：启动先跑一次，之后每
-    # SWEEP_INTERVAL_SECONDS 一次。单进程假设，不需要分布式锁
-    # （见 docs/CHAT_STREAM_PROTOCOL.md「单进程前提」一节）。
+    # 启动后台过期令牌定时清扫任务：启动后立即执行一次，随后按 SWEEP_INTERVAL_SECONDS
+    # 周期循环执行。基于单进程部署前提，无需引入跨进程分布式锁
+    # （详见 docs/CHAT_STREAM_PROTOCOL.md「单进程前提」一节）。
     sweep = asyncio.create_task(sweep_expired_tokens_loop())
     try:
         yield
@@ -60,13 +58,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         sweep.cancel()
         with suppress(asyncio.CancelledError):
             await sweep
-        # 推送总线关停：给所有 /api/events 的订阅队列投关闭哨兵，让长连接
-        # 正常收尾结束流（不投的话它们只能等客户端断开或服务强行切断）。
+        # 关闭进程内事件推送总线：向所有 /api/events 订阅队列投递关闭哨兵，
+        # 使活跃的 SSE 长连接有序结束响应流。
         pushbus.shutdown()
         await upstream.shutdown()
-        # 等在进行的收尾任务完成：轮次结束后写进数据库的任务、叫停上游的
-        # 任务可能还在跑，它们还要用 Redis，所以排在关 Redis 之前。
-        # 最多等 5 秒；超时不卡死整个关停，记一条警告接着往下走。
+        # 等待尚在执行的后台收尾任务（数据库持久化写入任务与上游停止请求任务）：
+        # 上述任务执行期间仍可能访问 Redis，须在关闭 Redis 客户端前等待其完成；
+        # 最多等待 5 秒，超时则记录警告日志并继续执行关停流程。
         try:
             await asyncio.wait_for(
                 asyncio.gather(
@@ -80,5 +78,5 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             logger.warning(
                 "服务关停：等待后台数据库写入与上游停止任务超时，继续执行关闭流程"
             )
-        # Redis 最后关：上面的写库和叫停还要用它。
+        # 后台持久化写入与上游停止任务结束后，最后关闭 Redis 客户端连接。
         await close_redis()

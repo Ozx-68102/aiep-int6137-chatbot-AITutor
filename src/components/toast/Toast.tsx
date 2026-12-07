@@ -8,19 +8,16 @@ const showMs = 3000;
 export type ToastItem = {id: number; text: string};
 
 /**
- * 成功之后短暂出现的浮层：改完名字、删掉会话这类操作，弹窗自己就关了，
- * 得有个地方告诉用户「成了」。失败不走这里 —— 失败留在输入框上方的框里。
+ * 操作成功后的短暂顶部轻提示浮层：用于重命名、删除会话等操作完成后关闭原弹窗时的成功状态反馈；
+ * 操作失败提示不在该浮层展示，统一展示在原弹窗或输入区上方的警示区域。
  *
- * 出现和消失都有动画：消失时先播放完淡出再卸载。
+ * 挂载与消失均带过渡动画，到达展示时长后先播放淡出动画再卸载节点。
  *
- * 状态归一（O7）：唯一来源是父级传进来的 toast（{id, text} 或 null），
- * 组件内不再维护第二套计数、也不做渲染期比较。id 变化就是一条新提示：
- * key={toast.id} 让整个节点重建、动画重播，3 秒计时也随之从零开始——
- * 连续两条同文案、不同 id 的提示各自播放。lang 由父级按当前 locale
- * 现算传入：显示中途切语言，提示跟着换语言。
+ * 状态完全受控于父组件传入的 toast（{id, text} 或 null）：每次触发新提示时递增 id，
+ * 通过 key={toast.id} 重建内部节点以重播进入动画并重新开始 3 秒倒计时，确保连续触发相同文案的提示也能独立展示。
+ * lang 属性由父组件根据当前界面语言传入。
  *
- * 样式刻意不用 alert-success：维护者要求任何时候都是白底黑字，
- * 成功语义只由左侧的绿色对勾和文案本身表达。
+ * 样式遵循 docs/UI_WARNINGS.md 规范，不使用 alert-success 整块背景色，保持白底深色文字，仅左侧图标使用成功语义色。
  */
 export function Toast({
   toast,
@@ -31,9 +28,8 @@ export function Toast({
   lang: string;
   onDismiss: () => void;
 }) {
-  // 正在淡出的那条 toast 的 id。closing 由「closingId === 当前 id」现算：
-  // 新提示（不同 id）进来时天然就是非淡出态，不用在效果里同步复位布尔，
-  // 避开 set-state-in-effect 的级联渲染。
+  // 记录当前正处于淡出阶段的 toast id，closing 状态由 closingId === id 派生计算：
+  // 新提示（不同 id）到达时自动处于非淡出状态，无需在 useEffect 中同步重置布尔状态，避免级联渲染。
   const [closingId, setClosingId] = useState<number | null>(null);
   const dismissRef = useRef(onDismiss);
   const id = toast === null ? null : toast.id;
@@ -43,7 +39,7 @@ export function Toast({
     dismissRef.current = onDismiss;
   });
 
-  // 新提示（id 变化）出现：重新计满 3 秒，到点把它标成淡出中。
+  // 新提示出现（id 变化）时启动 3 秒定时器，到期后标记该 id 进入淡出阶段。
   useEffect(() => {
     if (id === null) {
       return;
@@ -54,9 +50,8 @@ export function Toast({
     return () => window.clearTimeout(timer);
   }, [id]);
 
-  // 淡出：动画播放完再让父级清掉 toast（toast 变 null，节点随之卸载）。
-  // 两个 setState 在同一个回调里，React 18 自动批处理成一次重渲染，
-  // 不会闪现一帧淡入样式。
+  // 淡出阶段：待退出过渡动画播放完毕后通知父组件清空 toast 并卸载节点。
+  // 同一回调内的状态更新由 React 自动批处理合并为一次渲染，避免卸载前闪现进入动画样式。
   useEffect(() => {
     if (!closing) {
       return;

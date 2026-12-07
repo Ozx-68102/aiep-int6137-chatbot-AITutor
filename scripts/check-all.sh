@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# 一键跑完全部检查：前端（oxlint + oxfmt --check + tsc --noEmit）加后端（ruff check + ruff format --check）。
-# 用法：在仓库里执行 bash scripts/check-all.sh
-# 这是 CI（.github/workflows/ci.yml）的本地等价物：CI 里跑的就是这几项，只另加一次前端构建。
-# 提交前想全量自查，或者 CI 失败了想在本地复现，都跑这个。
-# 所有步骤都只查不改：不会动你的文件，跑完什么样子进来还是什么样子出去。
+# 执行全量静态检查：前端（oxlint + oxfmt --check + tsc --noEmit）与后端（ruff check + ruff format --check + basedpyright）。
+# 用法：在仓库根目录执行 bash scripts/check-all.sh
+# 本脚本与 CI（.github/workflows/ci.yml）静态检查步骤等价（CI 额外执行一次前端生产构建），
+# 可用于提交前全量自检或在本地复现 CI 检查结果。
+# 所有步骤均为只读检查，不会修改工作区文件。
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-# 工具不在就明说去哪儿装，不硬跑。
+# 检查依赖的命令行工具是否已安装，缺失时输出安装文档路径并退出。
 if ! command -v pnpm >/dev/null 2>&1; then
   echo "check-all: 未找到 pnpm，安装方法见 docs/TECH.md「包管理」一节" >&2
   exit 1
@@ -19,7 +19,7 @@ if ! command -v uv >/dev/null 2>&1; then
   exit 1
 fi
 
-# 哪一步失败了就说清楚是哪一步，并告诉人怎么修完之后复验。
+# 输出失败步骤名称与本地复验命令，并以非零状态码退出。
 fail() {
   {
     echo ""

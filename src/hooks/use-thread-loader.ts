@@ -8,10 +8,9 @@ import type {Message} from '../type/chat.ts';
 import type {TurnEngineDeps} from './use-turn-engine.ts';
 
 /**
- * 线程加载：切到还没加载历史的会话时拉取记录（loadedThreads/threadFlight
- * 两张表），以及重新读一次线程（refreshThread，里面带着续传逻辑）。
- * 这一层从 use-turn-engine.ts 拆出来，依赖用参数显式传入：引擎的全部依赖
- * （deps）在本层镜像进 ref，登录世代编号共用引擎的那一个 ref。
+ * 会话历史消息加载管理：在切换至尚未加载历史记录的会话时拉取消息列表（通过 loadedThreads 与 threadFlight
+ * 跟踪已加载与请求中的会话），并提供主动重新拉取会话消息及恢复进行中轮询的入口（refreshThread）。
+ * 外部依赖在本 hook 内同步至 ref，登录代次序号（loginGeneration）与 useTurnEngine 共享同一 ref。
  */
 
 export type ThreadLoaderDeps = {
@@ -29,13 +28,11 @@ export function useThreadLoader(params: ThreadLoaderDeps) {
   const depsRef = useRef(deps);
   const textRef = useRef(translations[deps.locale]);
   /**
-   * 断流续传的入口在 use-reply-recovery，那一层在引擎里晚于本层创建，
-   * 所以经 ref 传递：引擎在镜像效果里把最新的函数放进来，本层的调用点
-   * 都在异步回调里，执行时镜像早已就位。
+   * 部分回复续传入口由晚于本 hook 初始化的 useReplyRecovery 提供，因此通过 ref 注入：
+   * useTurnEngine 在 useEffect 中同步最新函数引用，供本 hook 在异步加载回调中调用。
    */
   const resumePartialRef = useRef<((sessionId: string, messages: Message[]) => void) | null>(null);
-  // 依赖放进 ref、在效果里镜像：与 use-turn-engine 同一个理由——加载回调是
-  // 跨渲染的长异步流程，要拿最新的一份；渲染期间写 ref 是被禁止的（react/refs）。
+  // 异步消息加载跨越多次渲染，在 useEffect 中将最新依赖同步至 ref（禁止在渲染期间写入 ref）。
   useEffect(() => {
     depsRef.current = deps;
     textRef.current = translations[deps.locale];
@@ -106,13 +103,16 @@ export function useThreadLoader(params: ThreadLoaderDeps) {
     };
   }, [activeId, auth, composingNew, threadRetry]);
 
-  /** 重新读一次线程：这一轮是在别的页面发出去的，本页还不知道。 */
+  /**
+   * 重新拉取指定会话的服务端最新消息列表，并在检测到仍有生成中的部分回复时恢复轮询。
+   * 供流中断恢复、轮询结束、停止生成收尾、409 繁忙回退及网络恢复重连等场景同步服务端消息状态。
+   */
   async function refreshThread(sessionId: string) {
     const generation = loginGeneration.current;
     try {
       const thread = await loadThread(sessionId);
       if (generation !== loginGeneration.current) {
-        // 已经退出登录：旧线程不再覆盖新登录会话的消息列表。
+        // 登录代次已变更（已退出或重新登录），放弃写入以免旧会话消息覆盖当前会话。
         return;
       }
       depsRef.current.updateSession(sessionId, (session) => ({
@@ -125,11 +125,10 @@ export function useThreadLoader(params: ThreadLoaderDeps) {
       }
     } catch (error) {
       if (generation !== loginGeneration.current) {
-        // 已经退出登录：旧请求的 401 不再经 onAuthError 压到新登录的会话上。
+        // 登录代次已变更，忽略旧请求返回的错误，避免触发当前登录会话的认证错误处理。
         return;
       }
-      // 会话过期走统一的 401 出口（和历史加载同款）；其余读不到就算了，
-      // 页面照常用。
+      // 收到 401 时交由统一的 onAuthError 处理；其他后台刷新异常静默忽略，不打断当前页面操作。
       if (error instanceof ApiError && error.status === 401) {
         depsRef.current.onAuthError(error);
       }
@@ -140,7 +139,7 @@ export function useThreadLoader(params: ThreadLoaderDeps) {
     loadedThreads.current.add(sessionId);
   }
 
-  /** 这个会话的线程既没加载过、也没有正在进行的加载：由调用方决定要不要触发重载。 */
+  /** 判断指定会话是否既未完成过历史加载、当前也无正在进行中的加载请求。 */
   function shouldReloadThread(sessionId: string): boolean {
     return !loadedThreads.current.has(sessionId) && !threadFlight.current.has(sessionId);
   }
@@ -150,8 +149,7 @@ export function useThreadLoader(params: ThreadLoaderDeps) {
   }
 
   /**
-   * 退出登录的清理：加载标记和两张线程表一次清掉。由 use-turn-engine 的
-   * resetForLogin 调用，三步的先后顺序与拆分前一致。
+   * 退出或重置登录状态时清理会话加载状态：重置加载中会话 ID，并清空已加载与请求中的会话集合。
    */
   function clearForLogin() {
     setHistoryLoadingId(null);

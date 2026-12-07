@@ -1,18 +1,13 @@
 /**
- * 收到一条完整的助手回答之后，先把它拆成三样东西：
+ * 助手消息正文预处理模块：将完整回答拆分为三部分结构化数据：
+ * 1. 供打字机渐进播放的文本（playText），其中内嵌图片地址与 ```echarts 代码块均已替换为短占位标记，图片说明文字保留在原位随正文渐进展示；
+ * 2. 已完成安全校验与净化的内嵌图片列表（images），在文字播放结束后还原为图片节点；
+ * 3. 已完成配置校验的 ECharts 图表列表（charts），在文字播放结束后挂载渲染（标记定义见 chart-marks.ts，配置校验见 chart-config.ts）。
  *
- * - **播放文本**：交给打字机逐字播放的内容。图片地址整段换成了占位标记，说明文字
- *   留在原位（所以说明会跟着正文一起打出来）。
- * - **图片列表**：校验好的图片，播放结束后由标记变回图片。
- * - **图表列表**：```echarts 围栏里的 ECharts 配置，处理方式和图片一样：围栏整段换成
- *   占位标记，播放结束后才画图（标记和改写在 chart-marks.ts，校验在 chart-config.ts）。
+ * 上游按整块方式返回回答（见 docs/CHAT_STREAM_PROTOCOL.md），因此本模块直接对完整消息文本做一次性解析拆分。
  *
- * 上游是整块返回的（见 docs/CHAT_STREAM_PROTOCOL.md「上游整块返回答案」），所以这里
- * 只按「一整条完整消息」处理，不为「地址收到一半」留分支。
- *
- * 识别图片走 Markdown 解析器而不是正则：代码块里的 `![…](…)` 是示例文字，正则会把
- * 它当成图片；解析器分得清。地址和说明都从语法树节点上取，位置用字节偏移量回填到
- * 原文，因此除图片以外的内容一个字都不会被改写。
+ * 图片与图表代码块基于 unified / remark 抽象语法树识别，避免将普通示例代码块中的 `![…](…)` 误判为真实图片；
+ * 替换时按语法树节点的字符偏移量切片拼接原文，保持其余 Markdown 文本原样不变。
  */
 
 import remarkGfm from 'remark-gfm';
@@ -28,7 +23,7 @@ import type {MessageImage} from './image-marks.ts';
 import {CAPTION_CLOSE, captionMark, imageMark, stripMarkCharacters} from './image-marks.ts';
 import {readImageSource} from './image-source.ts';
 
-/** 语法树里我们关心的字段（mdast 的形状，只声明用得到的部分）。 */
+/** mdast 语法树节点的最小字段子集声明。 */
 type MdNode = {
   type: string;
   position?: {start?: {offset?: number}; end?: {offset?: number}};
@@ -39,23 +34,23 @@ type MdNode = {
   value?: string;
 };
 
-/** 一条消息拆出来的结果。 */
+/** 消息正文拆分后的结构化结果。 */
 export type MessageBody = {
-  /** 打字机播放的文本（图片换成了标记）。 */
+  /** 供打字机渐进播放的文本（内嵌图片与图表代码块已替换为占位标记）。 */
   playText: string;
-  /** 按标记里的编号排列的图片。 */
+  /** 按占位标记序号排列的内嵌图片列表。 */
   images: MessageImage[];
-  /** 按标记里的编号排列的 ECharts 图表（```echarts 围栏）。 */
+  /** 按占位标记序号排列的 ECharts 图表列表。 */
   charts: MessageChart[];
-  /** 有没有图片或图表（都没有的话播放文本与原文一字不差，打字机走原来的路）。 */
+  /** 消息是否包含内嵌图片或图表（均不包含时 playText 与原始文本完全一致）。 */
   hasImages: boolean;
 };
 
 const processor = unified().use(remarkParse).use(remarkGfm).use(remarkMath);
 
 /**
- * 把一棵树里所有 image 节点和 echarts 围栏按出现顺序收集起来。
- * 围栏只认顶层写了语言名 echarts 的围栏代码块；缩进代码块没有语言名，不会被认成图表。
+ * 按文档出现顺序收集语法树中的所有 image 节点与语言标识为 echarts 的围栏代码块节点
+ * （无语言标识的缩进代码块不会被识别为图表）。
  */
 function collectImages(node: MdNode, found: MdNode[]): void {
   if (node.type === 'image' || (node.type === 'code' && node.lang === 'echarts')) {
@@ -69,12 +64,10 @@ function collectImages(node: MdNode, found: MdNode[]): void {
 }
 
 /**
- * 拆一条消息。
+ * 拆分单条助手消息文本，提取内嵌图片与 ECharts 图表配置并生成带占位标记的播放文本。
  *
- * 图片说明作为灰字参与播放：标记的顺序是「图片标记、说明开始、说明文字、说明结束」，
- * 打出来的效果就是正文先出现、说明跟着慢慢出现，而图片本身要等播完。
- *
- * 说明为空时不留空标记对——省得播完留一截空的灰块。
+ * 图片节点按「图片标记 + 说明起始标记 + 说明文本 + 说明闭合标记」顺序输出，使说明文本随正文渐进展示，
+ * 图片本体待播放结束后再渲染；若图片无说明文本则省略说明标记对，避免生成空说明节点。
  */
 export function splitMessageBody(text: string): MessageBody {
   const tree = processor.parse(text) as unknown as MdNode;
@@ -96,7 +89,7 @@ export function splitMessageBody(text: string): MessageBody {
     }
     playText += text.slice(cursor, start);
     if (node.type === 'code') {
-      // 围栏整段（含两行围栏符）换成独占一段的占位标记，JSON 不进播放文本。
+      // 将包含首尾围栏符的整个图表代码块替换为独立段落占位标记，排除在渐进播放文本之外。
       const index = charts.length;
       charts.push(readChart(node.value ?? '', start, end));
       playText += `\n\n${chartMark(index)}\n\n`;
@@ -111,7 +104,7 @@ export function splitMessageBody(text: string): MessageBody {
     if (caption !== '') {
       playText += `${captionMark(index)}${caption}${CAPTION_CLOSE}`;
     }
-    // 图片后面的换行原样留着（段落之间靠它分隔），下一轮从图片结尾接着取。
+    // 保留图片节点之后的原始换行符以维持段落边界，游标移至图片节点末尾继续切片。
     cursor = end;
   }
   playText += text.slice(cursor);
@@ -119,8 +112,8 @@ export function splitMessageBody(text: string): MessageBody {
 }
 
 /**
- * 校验一份围栏里的配置。key 用围栏在原文里的位置和长度：同一条消息每次重新拆分
- * 得到同一个 key，控制台的排查输出靠它去重，不会每次渲染都刷一遍。
+ * 校验单个图表代码块的配置。使用代码块在原文中的起止偏移量构造稳定 key，
+ * 供控制台诊断日志去重，避免重复渲染时重复打印同一条异常。
  */
 function readChart(source: string, start: number, end: number): MessageChart {
   const key = `${start}:${end}`;
@@ -133,7 +126,7 @@ function readChart(source: string, start: number, end: number): MessageChart {
   return {ok: true, key, option: parsed.option, label: aria};
 }
 
-/** 读屏描述：配置里 aria.label.description，没有就是空串（界面再用「图表」顶上）。 */
+/** 提取配置中的 aria.label.description 无障碍描述文本（截断至 300 字符），未提供时返回空字符串。 */
 function readAriaDescription(option: Record<string, unknown>): string {
   const base = option.baseOption;
   const holder =
@@ -151,16 +144,12 @@ function readAriaDescription(option: Record<string, unknown>): string {
 }
 
 /**
- * 复制按钮要复制的文本：只留用户看得见的文字，内嵌图片（含方括号里的说明）和
- * ```echarts 围栏（含里面的 JSON）整段去掉。
+ * 生成供消息复制按钮写入剪贴板的纯可见文本：整段移除内嵌图片语法（含 alt 说明）与
+ * ```echarts 图表代码块（含内部 JSON 配置），避免复制出冗长的 Base64 编码或原始配置数据。
+ * 后续若新增其他非正文富媒体语法块，需同步在此处纳入过滤范围。
  *
- * 为什么不复制它们：图片是几千字符的 Base64，图表是一整份 JSON 配置，粘贴到别处
- * 都是读不懂的乱码，拿走也没有用。这是维护者 2026-11-28 定的规矩：复制只复制可见
- * 文本。以后页面上再多一种这样的内容（新的图、新的围栏），要同步加进这里。
- *
- * 识别走 Markdown 解析器，和 splitMessageBody 用同一套规则：代码块里作为示例写的
- * `![…](…)` 不会被误删。这里不做校验，也不往控制台输出（复制时重复报告没有意义）。
- * 删除后连续的空行折叠成一个段落分隔，首尾空白去掉。
+ * 复用与 splitMessageBody 相同的 Markdown 语法树识别逻辑，确保普通代码示例中的 `![…](…)` 不会被误删；
+ * 复制路径不重复执行图表配置校验与控制台日志输出。剔除媒体节点后将连续三个及以上换行折叠为标准双换行并去除首尾空白。
  */
 export function copyableText(text: string): string {
   const tree = processor.parse(text) as unknown as MdNode;
@@ -184,16 +173,14 @@ export function copyableText(text: string): string {
   return result.replace(/\n{3,}/g, '\n\n').trim();
 }
 
-/** 错误降级用的缓存：同一条消息只解析一次（每条气泡每次渲染都会问一次）。 */
+/** 纯文本降级结果的容量限制缓存：在错误边界捕获异常惰性调用后缓存结果，避免降级态重渲染时重复解析。 */
 const degradedCache = new Map<string, string>();
 const DEGRADED_CACHE_LIMIT = 50;
 
 /**
- * 渲染出错、气泡降级成纯文本时用的文字：把图片换成占位标记、再去掉标记，
- * 也就是「正文加说明，但没有图片地址」。降级是坏情况的保底，不能让它把几千字符的
- * Base64 糊到屏幕上。
- *
- * 结果按原文缓存：气泡重渲染时不会重复解析。
+ * 生成 BubbleBoundary 捕获渲染异常并执行纯文本降级时的回退文本：
+ * 先将内嵌图片与图表代码块替换为占位标记，再剥离全部私用区标记字符，
+ * 仅保留正文与图片说明文字，避免在纯文本降级视图中直接展示长串 Base64 编码或原始图表 JSON。
  */
 export function degradedText(text: string): string {
   const cached = degradedCache.get(text);

@@ -6,13 +6,12 @@ import {CloseButton} from '../close-button/CloseButton.tsx';
 import {Modal} from '../shell/Modal.tsx';
 
 /**
- * 重置成功的面板：新密码只回显这一次，关掉之后就再也拿不到，
- * 所以面板上明说「先抄下来」。关闭要先播放退出动画，动画期间
- * 用记住的上一份内容，别当场清空。
+ * 重置密码成功后的展示弹窗：临时新密码仅在此处回显一次，关闭后无法再次查看，
+ * 面板中会提示管理员立即复制并妥善保存。关闭弹窗时需播放退出过渡动画，
+ * 因此在组件状态中保留最近一次结果，避免动画播放期间内容提前清空。
  *
- * 这个面板点背景、按 Esc 都不能关：新密码还没抄下来就误触关掉的话，
- * 得把整个重置流程重走一遍。Modal 对背景/Esc 是无条件调 onClose 的，
- * 所以这里给 Modal 传一个空函数占位，两个显式关闭按钮直接调 onClose。
+ * 为防止管理员在记录新密码前误触遮罩层或按 Esc 关闭弹窗，此处向 Modal 的 onClose
+ * 传入空函数以屏蔽背景点击与 Esc 关闭，仅允许通过面板内的显式关闭按钮触发 onClose。
  */
 export function NewPasswordPanel({
   locale,
@@ -52,8 +51,8 @@ export function NewPasswordPanel({
         copiedTimer.current = null;
       }, 2000);
     } catch {
-      // 剪贴板 API 不可用（非安全上下文、被拒权限等）：静默不提示，
-      // 密码框本身有 select-all，还能手动选中复制。
+      // 剪贴板 API 不可用（如非安全上下文或权限被拒绝）时静默忽略，
+      // 密码文本区域带有 select-all 样式，仍可手动选中复制。
     }
   }
 
@@ -63,7 +62,7 @@ export function NewPasswordPanel({
       titleId="admin-new-password-title"
       panelClass="w-full max-w-md p-8"
       onClose={() => {
-        // 故意留空：点背景和 Esc 都不关闭，只能走面板上的显式按钮。
+        // 留空以屏蔽点击遮罩层和按 Esc 关闭，仅允许通过面板内的显式按钮关闭。
       }}
     >
       <div className="flex flex-col gap-6">

@@ -4,12 +4,11 @@ import {requestEmpty} from './http.ts';
 export type {FeedbackValue};
 
 /**
- * 把这一轮的点赞/点踩送给后端代理（POST /api/sessions/:id/feedback），
- * 后端转给上游 FastGPT 的 updateUserFeedback（docs/FASTGPT_API.md
- * 「点赞与点踩」）：轮次编号就是上游那条回答记录的 dataId。
+ * 提交指定轮次回复的点赞或点踩反馈（POST /api/sessions/:id/feedback），
+ * 由后端转发至上游 FastGPT 的 updateUserFeedback 接口（见 docs/FASTGPT_API.md
+ * 「点赞与点踩」），其中 turnId 对应上游回复记录的 dataId。
  *
- * 走 requestEmpty：POST 默认不自动重试——反馈是有副作用的写请求，
- * 断线时盲目重发不值得，失败交给调用方提示。
+ * 通过 requestEmpty 发送：POST 写请求默认关闭传输层自动重试，失败时交由调用方提示用户。
  */
 export async function sendFeedback(
   sessionId: string,

@@ -9,20 +9,18 @@ from server.turn_status import DoneReason, DoneStatus
 
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
-    # 上限挡住超大的正文：argon2 哈希按字节计算成本，超长正文会显著增加开销。
+    # 限制密码字段最大长度，防止超长输入导致 Argon2 哈希计算开销过高。
     password: str = Field(min_length=1, max_length=128)
-    # Turnstile 人机验证令牌：JSON 字段名是 cf-turnstile-response（Cloudflare
-    # 的约定名，用 alias 接）。缺失时按空字符串走，登录接口的门槛会拦下
-    # （403）；长度上限与服务端验证模块同值。
+    # Turnstile 验证令牌：JSON 字段名为 Cloudflare 约定的 cf-turnstile-response。
+    # 未传时默认为空串，由登录接口前置人机验证拦截并返回 403；最大长度与校验模块一致。
     turnstile_response: str = Field(
         default="", max_length=2048, alias="cf-turnstile-response"
     )
 
 
 class PasswordChange(BaseModel):
-    # 密码的规则不写在这里：Pydantic 的 422 正文是数组，前端读不出字符串
-    # （见 docs/ACCOUNT_MANAGEMENT.md）。端点里手动查，回一句中文。
-    # 长度上限除外：超大的正文在门口就 422，不走到 argon2 跟前。
+    # 详细密码策略不在 Pydantic 模型层校验，由路由端点执行并返回单条中文提示
+    # （详见 docs/ACCOUNT_MANAGEMENT.md）；此处仅保留最大长度上限以提前拒绝超长输入。
     old_password: str = Field(max_length=128)
     new_password: str = Field(max_length=128)
     new_password_confirm: str = Field(max_length=128)
@@ -62,20 +60,19 @@ class SessionPin(BaseModel):
 class LoginResponse(BaseModel):
     locale: str
     sessions: list[SessionItem]
-    # 这个账号是不是被标了「必须修改密码」（预设账号、被控制台重置过密码的
-    # 账号）。前端拿它决定要不要先把用户按到修改密码界面去。命名跟响应模型
-    # 的现有约定走：snake_case、不带 alias（同 avatar_url、pinned_at）。
+    # 标识账号是否处于强制改密状态（系统初始账号或经控制台重置密码后的账号），
+    # 前端据此引导用户进入改密视图。命名遵循响应模型的 snake_case 约定（不设 alias）。
     must_change_password: bool
 
 
 class AdminLoginResponse(BaseModel):
-    """控制台登录的结果。界面还没建，先只回用户名。"""
+    """管理员控制台登录成功响应模型。"""
 
     username: str
 
 
 class AdminAccountItem(BaseModel):
-    """控制台账号列表里的一行。"""
+    """管理员控制台账号列表项模型。"""
 
     username: str
     role: str
@@ -90,7 +87,7 @@ class AdminPasswordResetRequest(BaseModel):
 
 
 class AdminPasswordResetResponse(BaseModel):
-    """重置的结果：新密码只在这一次响应里回显，忘了就只能再重置。"""
+    """管理员重置密码响应模型：新生成的随机临时密码仅在本次响应中返回一次。"""
 
     username: str
     password: str
@@ -100,11 +97,11 @@ class ProfileResponse(BaseModel):
     id: UUID
     username: str
     locale: Literal["zh-CN", "zh-TW", "en"]
-    # 头像的地址。默认头像由前端提供（/avatar-default.svg），
-    # 自己传的头像走接口，地址后面带内容哈希：换了图地址就变，缓存自动失效。
+    # 用户头像资源路径：未上传自定义头像时返回前端默认静态资源（/avatar-default.svg），
+    # 自定义头像返回附带内容哈希参数的路径，头像更新后 URL 随之变化以刷新客户端缓存。
     avatar_url: str
-    # 同 LoginResponse.must_change_password：构造处（routes/profile.py 的
-    # _profile_response）传的就是账号上的真值，所以这里必填、不给默认值。
+    # 语义同 LoginResponse.must_change_password；由 routes/profile.py 构造响应时
+    # 直接传入账号实体的真实状态，声明为必填字段。
     must_change_password: bool
 
 
@@ -113,13 +110,12 @@ class ProfileUpdate(BaseModel):
 
 
 class PartialReplyResponse(BaseModel):
-    """ "还在写吗"——只回答这一个问题。
+    """进行中回复查询端点（/partial）的响应模型。
 
-    这场会话的轮次还在写时才返回（200，status 恒为 streaming）；其余
-    一切情况（写完了/失败/被停/键不存在）都是 404（见
-    app.read_session_partial）。结局语义（finished/failed/aborted）不再
-    由这个接口承担：即时结局随流的 done 帧走，永久结局在库的
-    message.status 上。
+    仅当会话存在 streaming 状态的活跃轮次时返回（HTTP 200，status 固定为 streaming）；
+    其余状态（已完成、失败、已中止或无缓存键）统一返回 404（见 routes/sessions.py 的
+    read_session_partial）。终态不再通过本接口返回：流式期间的即时终态由 done 帧传递，
+    持久化终态保存在数据库 message.status 列中。
     """
 
     status: Literal["streaming"]
@@ -129,15 +125,14 @@ class PartialReplyResponse(BaseModel):
 
 
 class TurnDoneEvent(BaseModel):
-    """流里结局帧（event: done 命名事件）的 data 载荷。
+    """SSE 流中轮次结束命名事件帧（event: done）的 JSON 数据载荷模型。
 
-    一轮写完/失败/被停的结局随流明说，页面不再靠「流怎么断的」反推。
-    reason 词汇固定：stop（用户按停）、upstream（上游失败）、
-    internal（我们这边出错）；正常写完为 null。
+    通过 SSE 流显式传递轮次的结束状态（已完成、失败或中止），前端无需按断连方式推断。
+    reason 取值固定：stop（用户中止）、upstream（上游异常）、internal（本服务异常）；
+    正常生成完成时为 null。
 
-    done 帧是即时判断，库是最终事实：_write_round_end 事后与上游核对并修正
-    可能把 failed 改成 completed，done 帧不等待、也不回改
-    （2026-11-05 维护者决定）。
+    done 帧代表流关闭时的即时判定，数据库记录为最终状态：后台任务 _write_round_end
+    事后与上游核对时可能将 failed 修正为 completed，done 帧不等待核对且不作回改。
     """
 
     turn_id: str
@@ -157,11 +152,11 @@ class HistoryMessageResponse(BaseModel):
     text: str
     turn_id: str | None = None
     waiting: bool = False
-    # 这一轮写到一半断了。页面靠它显示「消息生成失败」和重试按钮。
+    # 标识该轮次是否在流式生成中途异常失败，前端据此展示失败提示与重试操作。
     failed: bool = False
-    # 这一轮被用户按了停止。页面靠它标出「已停止」。
+    # 标识该轮次是否由用户主动中止，前端据此展示已停止标记。
     aborted: bool = False
-    # 这一轮回答的点赞/点踩：good、bad 或 null（未评价、提问行）。
+    # 助手回复的用户反馈状态：good、bad 或 null（未评价、已取消评价或用户提问行）。
     feedback: Literal["good", "bad"] | None = None
 
 
@@ -171,15 +166,14 @@ class HistoryResponse(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    # 语言字段（locale）已删：后端没有任何地方读它，报错文案的三语化
-    # 由前端按状态码映射负责。Pydantic v2 默认 extra=ignore，旧前端
-    # 继续发 locale 也不会 422，字段被静默丢掉。
+    # 历史遗留的 locale 字段已移除（服务端无需读取，多语言错误文案由前端按状态码映射）；
+    # Pydantic v2 默认 extra="ignore"，兼容携带额外字段的旧请求体而不触发 422 错误。
     model_config = ConfigDict(populate_by_name=True)
 
     message: str = Field(min_length=1, max_length=8000)
     chat_id: UUID = Field(alias="chatId")
     turn_id: UUID = Field(alias="turnId")
-    # 重发哪一轮：带着它就是把上一轮删掉，重新答一遍同一句提问。
+    # 被重试的前序轮次编号：非空时表示在发起新生成前先清理该前序轮次的历史记录。
     retry_of: UUID | None = Field(default=None, alias="retryOf")
 
 
@@ -191,18 +185,18 @@ class AbortRequest(BaseModel):
     @field_validator("turn_id", mode="before")
     @classmethod
     def _empty_turn_id(cls, value: object) -> object:
-        # 页面没有这一轮编号时传空串，这里当成没有。
+        # 客户端未持有轮次编号时可能传入空字符串，此处统一归一化为 None。
         if isinstance(value, str) and value.strip() == "":
             return None
         return value
 
 
 class FeedbackUpdate(BaseModel):
-    """点赞/点踩（docs/MESSAGE_ACTIONS.md 第四期）。
+    """消息反馈（点赞与点踩）更新请求模型（详见 docs/MESSAGE_ACTIONS.md）。
 
-    turn_id 是我们的轮次编号，也就是上游那条回答记录的 dataId；
-    feedback：good=点赞、bad=点踩、null=清掉之前的反馈。页面没有
-    轮次编号时传空串，这里当成没有（端点回 404）。
+    turn_id 为本服务分配的轮次编号（对应上游助手回复记录的 dataId）；
+    feedback 取值：good 表示点赞，bad 表示点踩，null 表示取消已有反馈。
+    客户端传入空字符串 turnId 时归一化为 None（由路由端点返回 404）。
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -213,7 +207,7 @@ class FeedbackUpdate(BaseModel):
     @field_validator("turn_id", mode="before")
     @classmethod
     def _empty_turn_id(cls, value: object) -> object:
-        # 页面没有这一轮编号时传空串，这里当成没有。
+        # 客户端未持有轮次编号时可能传入空字符串，此处统一归一化为 None。
         if isinstance(value, str) and value.strip() == "":
             return None
         return value

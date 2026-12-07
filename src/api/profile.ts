@@ -2,19 +2,18 @@ import {cacheAvatarData} from '../session/profile-cache.ts';
 import {isLocale, type Locale} from '../type/locale.ts';
 import {isRecord, requestEmpty, requestJson, UnexpectedResponseError} from './http.ts';
 
-/** 默认头像在前端的静态资源里。接口服务给不出头像时就用这张。 */
+/** 前端静态资源中的默认头像路径，在用户未设置自定义头像或未获取到头像地址时使用。 */
 export const defaultAvatarUrl = '/avatar-default.svg';
 
 export type Profile = {
   id: string;
   username: string;
   locale: Locale;
-  /** 头像的地址。换头像以后地址会变（后面带内容哈希）。 */
+  /** 头像资源的 URL，更换头像后 URL 中的内容哈希会随之更新。 */
   avatarUrl: string;
   /**
-   * 这个账号是不是被标了「必须修改密码」（预设密码、被控制台重置过密码）。
-   * 为真时用户要先自己改出一个新密码才能继续使用
-   *（docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md「必须改密标记」）。
+   * 当前账号是否需要强制修改密码（使用初始密码或经管理员重置密码后为 true）。
+   * 为 true 时须先完成密码修改方可访问聊天主界面（见 docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md「必须改密标记」）。
    */
   mustChangePassword: boolean;
 };
@@ -42,7 +41,7 @@ export async function logout(): Promise<void> {
   await requestEmpty('/api/logout', {method: 'POST'});
 }
 
-/** 修改密码。成功之后服务端会吊销这个账号所有设备的登录，当前设备也会被强制退回登录页。 */
+/** 修改当前账号密码。修改成功后服务端会吊销该账号在所有设备上的登录会话，当前客户端随后返回登录页。 */
 export async function changePassword(
   oldPassword: string,
   newPassword: string,
@@ -68,17 +67,13 @@ function parseProfile(value: unknown): Profile {
   ) {
     throw new UnexpectedResponseError();
   }
-  // 生产环境字段是 snake_case：ProfileResponse 不像 ChatRequest 那几个请求模型
-  // 带 camelCase 别名，后端发的是 avatar_url。此前这里误读 value.avatarUrl，
-  // 真头像自 2026-11-02 引入起就一直退回默认图（离线头像缓存也因此从未
-  // 生效），2026-11-06 修正。
+  // 后端 ProfileResponse 使用 snake_case 字段名 avatar_url。
   const avatarUrl =
     typeof value.avatar_url === 'string' && value.avatar_url !== ''
       ? value.avatar_url
       : defaultAvatarUrl;
-  // 拿到真头像地址就一并把图片数据缓存一份到本地，离线启动时不闪现默认图。
-  // 默认头像是前端静态资源，离线也拿得到，不用缓存。缓存失败无所谓：
-  // cacheAvatarData 内部静默降级，不挡住资料返回。
+  // 获取到自定义头像 URL 时异步将图片数据缓存至本地存储，供离线启动时直接展示；
+  // 默认头像属于前端静态资源，无需重复缓存。cacheAvatarData 内部已捕获异常，不影响用户资料返回。
   if (avatarUrl !== defaultAvatarUrl) {
     void cacheAvatarData(avatarUrl);
   }
@@ -87,7 +82,7 @@ function parseProfile(value: unknown): Profile {
     username: value.username,
     locale: value.locale,
     avatarUrl,
-    // 字段缺失按 false：只有服务器明确说 true 才进入拦截。
+    // 字段缺省时按 false 处理，仅在服务端明确返回 true 时进入强制修改密码流程。
     mustChangePassword: value.must_change_password === true,
   };
 }

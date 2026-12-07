@@ -37,11 +37,9 @@ type MessageSubmitDeps = {
 };
 
 /**
- * 发送消息：submitMessage 与它的守卫、首条消息建会话并发送（sendFirstMessage），
- * 以及切会话/新对话时的草稿与未发送句子的读写（handleDraft/showSession/showNewChat）。
- * 轮次引擎、会话动作和服务状态走传入的 ref 读（这几个 hook 在本 hook 之后才
- * 接线）：这里的函数都只在用户事件和异步回调里跑，触发时镜像早已填好，
- * 读到的是最新的一份。
+ * 消息发送与草稿管理：包含表单提交及其前置校验（submitMessage）、首条消息创建会话并发送（sendFirstMessage），
+ * 以及切换会话或新建对话时的草稿与未发送文本读写（handleDraft / showSession / showNewChat）。
+ * 对话轮次引擎、会话操作与服务状态等后续初始化的 hook 均通过传入的 ref 读取，确保用户交互与异步回调访问最新引用。
  */
 export function useMessageSubmit(deps: MessageSubmitDeps) {
   const {
@@ -68,11 +66,9 @@ export function useMessageSubmit(deps: MessageSubmitDeps) {
   const [sendingNew, setSendingNew] = useState(false);
 
   /**
-   * 输入框变化：更新状态，同时存进当前会话自己的草稿（N3：sessionStorage
-   * 按键 h2bot-draft:{会话id} 各存各的，新对话用固定键）。每次按键即写而
-   * 不做防抖：sessionStorage 同步写开销可忽略，省掉「切会话/卸载时何时
-   * flush」的时序隐患。引擎的 busy 回填（setDraft）也走这里，回填的文字
-   * 同样写进对应会话的草稿。
+   * 处理输入框内容变更：更新组件状态，并按当前会话 ID 同步写入 sessionStorage 草稿
+   * （键名为 h2bot-draft:{sessionId}，新建对话使用固定键）。每次输入直接同步写入而不做防抖，
+   * 避免切换会话或组件卸载时出现未刷新的时序问题。轮次引擎在会话繁忙（busy）时回填文本也调用此函数。
    */
   function handleDraft(value: string) {
     setDraft(value);
@@ -82,7 +78,7 @@ export function useMessageSubmit(deps: MessageSubmitDeps) {
   function showSession(id: string) {
     setComposingNew(false);
     setActiveId(id);
-    // 草稿按会话各存各的：切会话不互相清，切回来原样恢复。
+    // 各会话草稿独立存储，切换会话时加载目标会话对应的本地草稿。
     setDraft(readDraft(id));
     setNotice(null);
     setView('chat');
@@ -91,8 +87,7 @@ export function useMessageSubmit(deps: MessageSubmitDeps) {
   function showNewChat() {
     setComposingNew(true);
     setActiveId(null);
-    // unsent 恢复优先于草稿：被强制下线、busy 回填存下的句子不能丢；
-    // 没有存下的句子才用新对话自己的草稿。
+    // 优先恢复被动下线或繁忙回退时暂存的未发送文本；若无暂存内容，则读取新建对话的本地草稿。
     const unsent = readUnsent();
     setDraft(unsent !== '' ? unsent : readDraft(null));
     setNotice(null);
@@ -131,7 +126,7 @@ export function useMessageSubmit(deps: MessageSubmitDeps) {
       ]);
       setActiveId(created.id);
       clearUnsent();
-      // 发送成功：清掉新对话自己的草稿（问题已经进线程了）。
+      // 消息已加入会话记录，清除新建对话的本地草稿。
       clearDraft(null);
       setDraft('');
       markEntering(userMessage.id);
@@ -141,7 +136,7 @@ export function useMessageSubmit(deps: MessageSubmitDeps) {
       await engineRef.current?.sendQuestion(sessionId, question, turnId);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
-        // 会话在发出前就过期了：这句提问存起来，登录后放回输入框。
+        // 创建会话时登录会话已失效：暂存当前提问文本，以便重新登录后恢复至输入框。
         saveUnsent(question);
         handleAuthError(error);
         return;
@@ -157,8 +152,8 @@ export function useMessageSubmit(deps: MessageSubmitDeps) {
       setSendingNew(false);
       if (sessionId !== '') {
         engineRef.current?.sendingRef.current.delete(sessionId);
-        // 与引擎的 finally 对齐：断线恢复已经把轮询接过去时不清 pending，
-        // 不然输入框被解锁，下一次发送会碰到 409。
+        // 与 useTurnEngine 的收尾逻辑一致：若断流恢复逻辑已接管并启动轮询，则保留 pending 状态，
+        // 避免提前解锁输入框导致后续发送触发 409 冲突。
         if (!engineRef.current?.hasLivePoller(sessionId)) {
           engineRef.current?.setPendingIds((current) => {
             const next = new Set(current);
@@ -203,7 +198,7 @@ export function useMessageSubmit(deps: MessageSubmitDeps) {
     const previousLastMessageAt = active.lastMessageAt;
     const now = new Date().toISOString();
     clearUnsent();
-    // 发送成功：清掉这场会话自己的草稿。
+    // 消息已提交发送，清除当前会话的本地草稿。
     clearDraft(sessionId);
     setDraft('');
     updateSession(sessionId, (session) => ({
@@ -214,8 +209,7 @@ export function useMessageSubmit(deps: MessageSubmitDeps) {
     }));
     markEntering(userMessage.id);
     if (missingTitle) {
-      // 会话动作走 ref 拿最新的一份；titleSaves 这个 Map 跨渲染是同一个对象，
-      // 什么时候读都一样。
+      // 通过 ref 获取最新的会话操作实例；titleSaves 为跨渲染复用的同一个 Map 引用。
       const actions = sessionActionsRef.current;
       if (actions !== null) {
         const saving = actions

@@ -1,33 +1,28 @@
 import {ApiError, isRecord, requestJson, UnexpectedResponseError} from './http.ts';
 
 /**
- * 「还在写吗」的半截回答（GET /api/sessions/{id}/partial）。
+ * 正在生成轮次的增量回复快照（GET /api/sessions/{id}/partial）。
  *
- * 接口只回答这一个问题：这一轮还在写才回 200（status 恒为 streaming），
- * 其余一切情况（写完了/失败/被停/键不存在）都是 404。结局语义不再从
- * 这个接口来：即时结局随流的 done 帧走，永久结局在数据库的消息上
- * （/messages 的 failed/aborted 标志）。
+ * 该接口仅在指定会话存在进行中的生成轮次时返回 200（status 固定为 streaming），
+ * 其余情况（已完成、失败、已中止或无记录）均返回 404。轮次终态不再由此接口承载：
+ * 流式连接的即时终态由 SSE done 事件帧返回，持久化终态保存在数据库消息记录中
+ * （由 /messages 接口的 failed 与 aborted 字段返回）。
  */
 export type PartialReply = {
   status: 'streaming';
   text: string;
-  /** 当前这一轮的编号。 */
+  /** 当前生成轮次的唯一标识。 */
   turnId: string | null;
-  /** 当前这一轮用户问的话。 */
+  /** 当前生成轮次的用户提问文本。 */
   question: string | null;
 };
 
 /**
- * 问服务器「还在写吗」的四种结果。
- *
- * 「服务器明确说没在写」（idle，404）和「没问到服务器」（unreachable，
- * 网络错等）必须分开：前者可以安全地以数据库为准，后者什么都不知道，
- * 不能替服务器下结论。
- *
- * 401（unauthorized）同样不能归进 unreachable：401 是会话死了，服务器
- * 可以连通、也答了话，页面要走会话过期的处理（留在原页面的过期状态、
- * 带 reason 的重新登录入口），不是「连不上服务器」的连接横幅。error
- * 带上是为了调用方能读 reason。
+ * 探测会话生成状态（GET /api/sessions/{id}/partial）的四类结果：
+ * - streaming（200）：服务端正在生成回复，附带已累积的文本快照；
+ * - idle（404）：服务端确认当前无进行中的生成轮次，调用方可安全以数据库消息记录为准；
+ * - unauthorized（401）：登录会话已失效，附带 ApiError 以便调用方读取 reason 并进入会话过期流程；
+ * - unreachable：网络故障或非预期错误，当前无法获知服务端状态，调用方不应覆盖本地状态。
  */
 export type PartialProbe =
   | {kind: 'streaming'; partial: PartialReply}
@@ -48,17 +43,17 @@ export async function readPartial(sessionId: string): Promise<PartialReply> {
   };
 }
 
-/** 不抛错的 readPartial：把结果分成四种，调用方按 kind 分支。 */
+/** 捕获异常并转换为可辨识联合类型的探测函数，供调用方按 kind 字段分支处理。 */
 export async function probePartial(sessionId: string): Promise<PartialProbe> {
   try {
     return {kind: 'streaming', partial: await readPartial(sessionId)};
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
-      // 会话死了：单列一种结果，由调用方走会话过期的处理。
+      // 登录会话已失效，单独归类以便调用方触发会话过期处理。
       return {kind: 'unauthorized', error};
     }
     if (error instanceof ApiError && error.status === 404) {
-      // 服务器明确说：这一轮没在写。
+      // 服务端返回 404，确认当前无进行中的生成轮次。
       return {kind: 'idle'};
     }
     return {kind: 'unreachable', error};

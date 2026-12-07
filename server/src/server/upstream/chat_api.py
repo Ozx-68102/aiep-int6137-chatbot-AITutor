@@ -1,8 +1,8 @@
-"""对话的三个上游接口：events（流式回答）、stop_chat（叫停这一轮）和
-is_generating（查上游这场会话是否还在生成）。
+"""上游对话与流控制接口混入类：提供 events（流式对话）、stop_chat（停止生成）与
+is_generating（查询上游会话生成锁状态）三个方法。
 
-方法是 ChatApiMixin 上的，由 client.py 的 FastGPT 类组合使用；
-连接属性（_client、_base_url、_app_id）由 FastGPT 类提供。
+由 client.py 中的 FastGPT 客户端类继承组合；底层连接属性（_client、_base_url、_app_id）
+在 FastGPT.__init__ 中初始化。
 """
 
 import json
@@ -23,18 +23,16 @@ from server.upstream.parsing import (
 )
 from server.url import join_url
 
-# 日志器名沿用拆分前的 "server.fastgpt"：日志格式里带 %(name)s，
-# 换名字会改变日志文件的文字。
+# 保持统一的日志器名称 "server.fastgpt"，与日志输出格式中的 %(name)s 字段约定一致。
 logger = logging.getLogger("server.fastgpt")
 
 
-# 这几类事件的载荷带学生数据和对话历史预览：任何级别（包括 debug）
-# 都不整行写进日志，只记事件名和字节数；也绝不 yield 给调用方。
-# flowResponses 是整轮节点输出的汇总，内容和 flowNodeResponse 同类。
+# 以下事件载荷含学生输入与历史摘要：任何日志级别（含 DEBUG）均不得记录完整行内容，
+# 仅输出事件名称与字节长度，且绝不向下游调用方产出（flowResponses 为整轮节点输出汇总）。
 _SENSITIVE_EVENTS = frozenset({"flowNodeResponse", "flowResponses", "updateVariables"})
 _FLOW_NODE_STATUS = "flowNodeStatus"
-# stream:true 时上游的业务错误（鉴权、积分、chatIsGenerating、编号重复、
-# 工作流异常）不走 HTTP 状态码，而是 HTTP 200 加一帧 event: error，随后结束流。
+# stream:true 模式下，上游业务异常（鉴权、配额、chatIsGenerating、ID 冲突或工作流异常）
+# 仍以 HTTP 200 返回响应头，并在 SSE 流内下发一帧 event: error 事件后关闭连接。
 _ERROR_EVENT = "error"
 
 
@@ -43,7 +41,7 @@ def _json(payload: object) -> str:
 
 
 class ChatApiMixin:
-    # 连接属性的赋值在 client.py 的 FastGPT.__init__，这里只声明类型。
+    # 实例连接属性在 client.py 的 FastGPT.__init__ 中初始化，此处仅声明类型注解。
     _client: httpx2.AsyncClient
     _base_url: str
     _app_id: str
@@ -58,17 +56,16 @@ class ChatApiMixin:
             "appId": self._app_id,
             "chatId": str(chat_id),
             "stream": True,
-            # detail:true 让上游把工作流节点事件也发过来：中继层只挑
-            # flowNodeStatus 转给页面当进度，其余命名事件不产出内容
-            # （见 docs/CHAT_STREAM_PROTOCOL.md「上游整块返回答案」一节）。
+            # 开启 detail:true 使上游一并推送工作流节点事件；中继层仅提取 flowNodeStatus
+            # 作为进度帧转发至前端，其余命名事件均不向下游输出
+            # （详见 docs/CHAT_STREAM_PROTOCOL.md「上游整块返回答案」一节）。
             "detail": True,
-            # 我们的编号交给 FastGPT 存着：这一轮的回答在历史里就带着这个编号，
-            # 页面刷新以后能认出哪一条是当前这一轮，不用靠文字去猜。
+            # 将本服务分配的轮次编号作为 responseChatItemId 传给 FastGPT 保存，
+            # 使上游历史中的助手回复直接携带该编号，便于刷新页面或归档核对时精确关联。
             "responseChatItemId": turn_id,
             "messages": [{"role": "user", "content": message}],
         }
-        # INFO 只留元数据；完整请求体降到 DEBUG（debug 开关打开才写）。
-        # 密钥在请求头里，绝不进日志。
+        # INFO 仅记元数据；完整请求体仅在 DEBUG 下输出（请求头中的密钥绝不记入日志）。
         logger.info(
             "FastGPT 请求 chat_id=%s turn_id=%s message_len=%d",
             chat_id,
@@ -91,7 +88,7 @@ class ChatApiMixin:
                     error_body = (await response.aread()).decode(
                         "utf-8", errors="replace"
                     )
-                    # 截断到 500 字符：错误正文可能整页 HTML，日志装不下。
+                    # 截断至前 500 字符，防止上游返回完整 HTML 错误页导致单条日志过长。
                     logger.error("FastGPT 错误正文 %s", error_body[:500])
                     raise FastGPTError(
                         "events",
@@ -103,19 +100,18 @@ class ChatApiMixin:
                 async for line in response.aiter_lines():
                     stripped = line.strip()
                     if stripped == "":
-                        # 一个事件帧结束：事件名不跨帧（SSE 的规矩）。
+                        # 空行标志当前 SSE 事件帧结束，按 SSE 规范重置当前事件名。
                         current_event = ""
                         continue
                     if current_event in _SENSITIVE_EVENTS:
-                        # 载荷带学生数据和对话历史预览：整行不进日志，
-                        # 只记事件名和大小。
+                        # 敏感事件含学生数据与历史摘要，仅记录事件名与 UTF-8 字节数。
                         logger.debug(
                             "FastGPT 上游 %s %d 字节",
                             current_event,
                             len(line.encode("utf-8")),
                         )
                     else:
-                        # 上游原文一行一条，量大而且含用户内容：只在 DEBUG 写。
+                        # 上游原始 SSE 行数量大且包含对话正文，仅在 DEBUG 级别输出。
                         logger.debug("FastGPT 上游 %s", line)
                     if stripped.startswith("event:"):
                         current_event = stripped.removeprefix("event:").strip()
@@ -128,10 +124,8 @@ class ChatApiMixin:
                             yield progress
                         continue
                     if current_event == _ERROR_EVENT:
-                        # 载荷形如 {"code":504001,"statusText":"chatIsGenerating",
-                        # "message":"..."}，有的只有 message。不带密钥和学生文字，
-                        # 截断后写进日志：不记的话 DEBUG 关着时只看得到失败，
-                        # 看不到原因。
+                        # 错误载荷形如 {"code":504001,"statusText":"chatIsGenerating"}，
+                        # 不含密钥或提问原文，截断后输出至 error 日志以定位失败原因。
                         error_body = stripped.removeprefix("data:").strip()
                         logger.error("FastGPT 流内错误 %s", error_body[:500])
                         raise FastGPTError(
@@ -146,20 +140,18 @@ class ChatApiMixin:
                     if piece is STREAM_DONE:
                         return
         except httpx2.HTTPError as exc:
-            # 连不上、读超时这些都算上游的问题，记一行就够，不输出整页栈。
+            # 连接失败或读取超时归为上游通信异常，输出单行错误日志并转为 FastGPTError。
             logger.error("FastGPT 请求网络或超时异常 chat_id=%s：%s", chat_id, exc)
             raise FastGPTError("events") from None
 
     async def stop_chat(self, chat_id: UUID) -> bool:
-        """让上游停下这一轮。
+        """向上游发送停止当前会话工作流生成的请求。
 
-        v2 的停止是一个运行态标记（Redis 里的停止键，由 FastGPT
-        自己读写），工作流每 100 毫秒看一眼，到下一个节点边界就收手。
-        v1 只能靠断连接，那招在 v2 上不管用（v2 不看连接状态）。
+        FastGPT v2 通过写 Redis 运行态停止标记控制终止：工作流引擎按 100 毫秒轮询标记，
+        检测到标记后在下一节点边界结束执行（仅断开下游 HTTP 连接不会停止 v2 工作流）。
 
-        v4.17.4 的这个接口写完标记就返回（实测约 130 毫秒），不等工作流
-        收尾：返回时上游多半还占着这场会话的生成锁，要等放开锁用
-        is_generating。
+        v4.17.4 停止接口写入标记后即刻返回（实测约 130 毫秒），不等待工作流完成收尾；
+        返回时上游通常仍持有该会话的生成锁，需配合 is_generating 轮询确认锁已释放。
         """
         try:
             response = await self._client.post(
@@ -183,11 +175,11 @@ class ChatApiMixin:
         return False
 
     async def is_generating(self, chat_id: UUID) -> bool:
-        """上游这场会话是不是还占着生成锁（chatGenerateStatus == 0）。
+        """查询指定会话在上游是否仍持有生成锁（chatGenerateStatus == 0）。
 
-        锁没放开时发新一轮，上游会在流里回 chatIsGenerating 错误。
-        会话不存在时上游返回空列表，算没在生成。查询失败也算没在生成：
-        这是等待用的查询，查不到就放行，不能把调用方卡住。
+        上游尚未释放生成锁时若发起新对话请求，流内将返回 chatIsGenerating 错误。
+        当会话在上游不存在时返回空列表，视为未在生成；查询异常时同样降级返回 False，
+        避免因状态查询失败阻塞后续请求。
         """
         try:
             response = await self._client.post(

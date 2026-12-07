@@ -3,15 +3,15 @@
 @import 'katex/dist/katex.min.css';
 @import './components/chat/markdown.css';
 
-/* daisyUI：不带入内置 light/dark 主题（dark 会在系统深色模式下盖掉下面的
-   aiep 变量），只用我们自己的 aiep。组件类按需生成，不影响未迁移的手写组件。 */
+/* daisyUI 插件配置：禁用内置的 light 与 dark 主题（防止系统深色模式覆盖下方的自定义主题变量），
+   仅启用下方的 aiep 主题。 */
 @plugin 'daisyui' {
   logs: false;
   themes: false;
 }
 
-/* aiep 主题：语义变量映射到现有 stone/emerald 色板（oklch 值取自
-   tailwindcss/theme.css），迁移期间新旧组件观感一致。 */
+/* aiep 自定义浅色主题：将 daisyUI 语义颜色变量映射至 Tailwind CSS 的 stone 与 emerald 色板
+   （oklch 数值取自 tailwindcss/theme.css）。 */
 @plugin 'daisyui/theme' {
   name: 'aiep';
   default: true;
@@ -38,7 +38,7 @@
   --color-error: oklch(57.7% 0.245 27.325);
   --color-error-content: oklch(100% 0 0);
 
-  /* 现有组件：气泡/弹窗 rounded-xl，按钮 rounded-lg */
+  /* 圆角与尺寸变量：卡片与气泡对应 rounded-xl（0.75rem），按钮与输入框对应 rounded-lg（0.5rem） */
   --radius-selector: 0.5rem;
   --radius-field: 0.5rem;
   --radius-box: 0.75rem;

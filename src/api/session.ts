@@ -14,9 +14,9 @@ export type LoginResult = {
   locale: string;
   sessions: SessionItem[];
   /**
-   * 这个账号是不是被标了「必须修改密码」（预设密码、被控制台重置过密码）。
-   * 为真时前端先把用户按到修改密码界面，改完才放行
-   *（docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md「必须改密标记」）。
+   * 当前账号是否需要强制修改密码（使用初始密码或经管理员重置密码后为 true）。
+   * 为 true 时前端进入强制修改密码页，完成修改并重新登录后方可进入主界面
+   *（见 docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md「必须改密标记」）。
    */
   must_change_password: boolean;
 };
@@ -28,7 +28,7 @@ export async function login(
 ): Promise<LoginResult> {
   const body = await requestJson('/api/login', {
     method: 'POST',
-    // cf-turnstile-response 是 Cloudflare 的约定字段名：后端 LoginRequest 用 alias 接。
+    // cf-turnstile-response 为 Cloudflare Turnstile 约定的字段名，后端 LoginRequest 通过字段别名接收。
     body: JSON.stringify({username, password, 'cf-turnstile-response': turnstileToken}),
   });
   if (!isLoginResult(body)) {
@@ -76,9 +76,9 @@ export async function deleteSession(sessionId: string): Promise<void> {
 }
 
 /**
- * 让服务器停掉这一轮的上游任务。已经写出来的半截文字留在 Redis 里。
- * 带上这一轮的编号：即使这一轮还没开始，服务器也会记住这个编号，
- * 后到的对话请求看到编号对得上就不再开这一轮。
+ * 请求服务端中止当前会话正在生成的上游回复任务，已生成的增量文本保留在服务端暂存与消息记录中。
+ * 携带 turnId 时，即使对应的对话请求尚未到达服务端，服务端也会预先记录该轮次为已中止，
+ * 避免稍后到达的对话请求继续启动生成。
  */
 export async function abortReply(sessionId: string, turnId: string): Promise<void> {
   await requestEmpty(`/api/sessions/${sessionId}/abort`, {

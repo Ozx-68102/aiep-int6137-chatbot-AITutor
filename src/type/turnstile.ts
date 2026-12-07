@@ -1,20 +1,20 @@
 /**
- * Turnstile 脚本（index.html 里异步加载）注入的 window.turnstile 对象的
- * 最小类型声明：只收录本项目用到的四个方法，不求覆盖完整 API。脚本还没
- * 加载完时 window.turnstile 是 undefined，等待和渲染在 use-turnstile.ts。
+ * index.html 异步加载的 Cloudflare Turnstile 脚本注入至 window.turnstile 的最小类型声明，
+ * 仅包含本项目实际调用的四个方法。脚本加载完成前 window.turnstile 为 undefined，
+ * 脚本就绪等待与组件挂载逻辑见 use-turnstile.ts。
  */
 
 export type TurnstileRenderOptions = {
   sitekey: string;
-  /** 所在界面的约定 action 值（比如 login）；后端按 siteverify 的返回核对。 */
+  /** 当前表单约定的业务动作标识（如 login），由后端结合 siteverify 响应进行校验。 */
   action?: string;
-  /** widget 拿到令牌时回调。 */
+  /** 验证通过并获取一次性令牌时的回调。 */
   callback?: (token: string) => void;
-  /** 令牌过期时回调；调用方应把令牌视为不可用。 */
+  /** 已获取的令牌过期时的回调，调用方应清空当前令牌。 */
   'expired-callback'?: () => void;
-  /** widget 出错（比如当前域名没登记在 widget 上）时回调。 */
+  /** 组件加载或校验出错（如当前域名未加入站点白名单）时的回调。 */
   'error-callback'?: () => void;
-  /** 交互式挑战超时时回调。 */
+  /** 交互式人机验证超时时的回调。 */
   'timeout-callback'?: () => void;
 };
 

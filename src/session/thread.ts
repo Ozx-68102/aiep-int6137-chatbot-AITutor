@@ -6,31 +6,27 @@ import type {Message} from '../type/chat.ts';
 export type Thread = {
   messages: Message[];
   /**
-   * 服务器还在不在写当前这一轮。404（idle，明确说没在写）和网络错
-   * （unreachable，没问到服务器）是两种结果，调用方按 kind 分支。
-   * unauthorized（401，会话死了）不会出现在这里：loadThread 直接把它抛给
-   * 调用方的 401 出口。
+   * 当前会话的回复生成探测结果：调用方按 kind 区分无进行中轮次（idle，HTTP 404）、
+   * 正在生成（streaming，HTTP 200）与网络不可达（unreachable）。
+   * unauthorized（HTTP 401）不会保留在此字段中，由 loadThread 直接抛出给上层鉴权错误处理分支。
    */
   partial: PartialProbe;
 };
 
 /**
- * 读一场会话的线程。
+ * 并行加载指定会话的消息列表与当前进行中轮次的增量生成状态。
  *
- * 服务器已经把「正在写的那一轮」接在历史后面了：用户提问、三个点和半截回答
- * 都在里面。所以这里不用再靠文字去猜哪条消息属于当前这一轮。
+ * 若存在正在生成的轮次，服务端已在 /messages 返回的消息列表末尾附带该轮用户提问、等待状态及已生成的增量文本，
+ * 前端无需在客户端通过文本比对推断当前轮次归属。
  *
- * 失败/被停的轮次由服务器在消息上标好（failed / aborted），页面按标志
- * 渲染气泡下方脚注里的状态提示（docs/MESSAGE_ACTIONS.md），不再往消息流里
- * 合成 role:'error' 的错误消息。
+ * 生成失败或被用户中止的轮次由服务端在对应消息上标记 failed 或 aborted 字段，
+ * 前端根据消息字段渲染气泡下方的状态脚注（见 docs/MESSAGE_ACTIONS.md）。
  */
 export async function loadThread(sessionId: string): Promise<Thread> {
   const [messages, partial] = await Promise.all([readMessages(sessionId), probePartial(sessionId)]);
   if (partial.kind === 'unauthorized') {
-    // 会话死了（401）：抛给调用方。引擎里两个调用点（线程历史加载和
-    // refreshThread）的 catch 都已有 ApiError 401 的出口（onAuthError，
-    // 统一处理），这里抛上去就接上了。并发时如果 readMessages 先抛 401，
-    // Promise.all 本来就会拒绝，走的也是同一个出口，不用在这里重复处理。
+    // 登录会话已失效（HTTP 401）：直接抛出 ApiError，由调用方（历史记录加载与 refreshThread）的
+    // catch 分支统一转交 onAuthError 处理。若并发的 readMessages 先因 401 失败，Promise.all 亦会走同一异常分支。
     throw partial.error;
   }
   return {messages, partial};

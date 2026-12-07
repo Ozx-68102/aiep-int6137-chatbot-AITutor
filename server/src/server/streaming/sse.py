@@ -8,21 +8,19 @@ HEARTBEAT_SECONDS = 15.0
 
 
 async def sse_stream(relay: Relay) -> AsyncIterator[str]:
-    """把队列里的帧转给页面；15 秒没有动静就发一帧心跳。
+    """消费中继队列并向客户端输出 SSE 事件流；连续 15 秒无输出时插入空闲心跳帧。
 
-    心跳是 SSE 注释帧（": ping"）：前端解析器只认 data: 行，这一帧天然
-    被忽略；作用是让中间层和页面知道流还活着。哨兵 None 的结束语义和
-    取消语义都不变：wait_for 超时会把 queue.get 原样取消重挂，
-    asyncio.Queue 的唤醒不直接交接条目，超时不会丢弃已入队的帧。
+    空闲心跳采用 SSE 注释帧（": ping"），仅解析 data 行的客户端自动忽略，用于保活。
+    结束哨兵（None）与取消语义不变：wait_for 超时仅取消当次等待而不弹出队列元素，
+    不会丢失已入队的事件帧。
 
-    收尾先发结局帧再发 [DONE]：relay 带着结局信息（done_status 确定）
-    时，在 yield "data: [DONE]" 之前先 yield event: done 帧；失败/被停
-    的路径没有 [DONE]，哨兵到达时补发 done 帧再结束流。
+    结束帧顺序：当 relay.done_status 已确定时，正常完成路径在 "data: [DONE]" 前先行输出
+    event: done 帧；失败或中止路径无 [DONE] 帧，收到哨兵 None 时补发 done 帧后关闭流。
 
-    **done 帧是即时判断，库是最终事实**（2026-11-05 维护者决定）：
-    _write_round_end 事后与上游核对并修正，可能把 failed 改成 completed；
-    done 帧不等待那次核对，也不回改。页面的即时语义以 done 帧为准，
-    刷新以后的语义以库（/messages 消息上的标志）为准。
+    done 事件帧代表流结束时刻的即时状态判定，数据库持久化记录为最终状态：
+    后台收尾任务 _write_round_end 事后与上游历史核对时可能将 failed 修正为 completed，
+    done 帧不等待该异步核对且下发后不作回改；客户端流式阶段的即时提示以 done 帧为准，
+    页面刷新后加载的历史状态以数据库（/messages 接口返回字段）为准。
     """
     done_sent = False
     while True:
@@ -32,7 +30,7 @@ async def sse_stream(relay: Relay) -> AsyncIterator[str]:
             yield ": ping\n\n"
             continue
         if item is None:
-            # 中继结束：失败/被停的路径没有 [DONE]，结局帧在这里补发。
+            # 流式中继结束：失败或被中止路径不下发 [DONE]，在此处补发 done 事件帧。
             outcome = relay.done_status
             if not done_sent and outcome is not None:
                 yield framing.done_chunk(
@@ -50,11 +48,11 @@ async def sse_stream(relay: Relay) -> AsyncIterator[str]:
 
 
 async def empty_sse(done: str | None = None) -> AsyncIterator[str]:
-    """没有正文可写的流：直接结束，没有 [DONE]。
+    """输出不含回复正文的短 SSE 流（不下发 [DONE] 帧）。
 
-    「轮次开始前被停」的路径带着结局帧（status=aborted, reason=stop,
-    bytes_sent=0）：结局随流明说，页面不靠「流怎么断的」反推。
-    重复请求的路径（这一轮已经登记/结束，页面读数据库核对）维持空流。
+    轮次启动前已中止的路径传入 done 帧（status=aborted, reason=stop, bytes_sent=0），
+    在流内显式通知终止状态，使前端无需根据连接关闭方式推断结果；
+    幂等重复请求路径不传参数，直接返回空流供前端读取持久化状态。
     """
     if done is not None:
         yield done

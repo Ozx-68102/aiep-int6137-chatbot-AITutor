@@ -18,8 +18,8 @@ type ReloginModalProps = {
 };
 
 /**
- * 会话过期后的就地重新登录弹窗：Modal 里放 LoginScreen 同款卡片。开不开、
- * 什么时候关都由调用方决定（disabled 是终态，不提供就地重新登录）。
+ * 会话过期后的当前页重新登录弹窗：在 Modal 容器内以嵌入模式渲染 LoginScreen。
+ * 弹窗的显隐由调用方控制（账号停用 disabled 为终态，不提供重新登录）。
  */
 export function ReloginModal({
   open,

@@ -5,15 +5,15 @@ import {chatIdFromPath, FORCE_CHANGE_PWD, SELF_CHANGE_PWD} from '../session/path
 import {rememberChatReturn} from '../session/password-return.ts';
 import type {Session} from '../type/chat.ts';
 
-/** 拆分前的旧自助改密地址：只认作别名，路径归位效果把它换成 /change-pwd。 */
+/** 兼容保留的自助修改密码路径别名，路由规范化 useEffect 会将其替换为 /change-pwd。 */
 const LEGACY_PASSWORD_PWD = '/password';
 
 /**
- * 认领路径的三种来由，行为各不相同：
- * - login：刚登录成功。密码地址和 /login 都没有停留的意义，归位根路径。
- * - restore：刷新页面或直接打开深链，恢复登录态。自助改密页留在原页。
- * - recovery：服务从「连不上」恢复后补齐工作区。这不是一次新的登录，
- *   除会话地址外什么都不动——尤其是别把正在改密的用户强制送回首页。
+ * 按当前 URL 路径恢复会话状态的三种触发模式：
+ * - login：刚完成登录。若当前位于修改密码路径或 /login，统一重定向至根路径。
+ * - restore：刷新页面或直接打开深链接以恢复既有登录态。若位于自助修改密码页则保留在原页面。
+ * - recovery：服务端从连接异常恢复后同步工作区状态。仅在当前路径为会话路径（/chat/:id）时重新关联会话，
+ *   其余路径（如修改密码页）保持不变。
  */
 export type ClaimMode = 'login' | 'restore' | 'recovery';
 
@@ -26,26 +26,26 @@ type PathRoutingDeps = {
   setView: (view: 'chat' | 'profile') => void;
   setComposingNew: (value: boolean) => void;
   setActiveId: (id: string | null) => void;
-  /** 认领路径后把对应会话自己的草稿放回输入框（草稿按会话存，刷新不丢）。 */
+  /** 根据匹配到的会话路径恢复对应会话的本地草稿（各会话草稿独立保存，刷新页面后仍可恢复）。 */
   setDraft: (value: string) => void;
 };
 
 /**
- * 真实路径路由的整个 URL 层：路径归位、路径驱动的会话切换、登录后的
- * 状态认领（claimPath），以及自助改密页的进入方式记录（passwordEntry）。
+ * 前端 URL 路径路由管理：负责未知或旧路径重定向、基于路径变化的会话视图切换、
+ * 登录或恢复后的路径状态匹配（claimPath），以及自助修改密码页的进入方式记录（passwordEntry）。
  *
- * 依赖按值传入、在效果里镜像进 ref：本 hook 的效果比主控制器的 ref 同步
- * 效果先跑，读主控制器的 ref 会拿到上一帧；读自己的 depsRef 永远是本帧。
+ * 依赖项按值传入并在本 hook 自身的 useEffect 中同步至 depsRef：由于子 hook 的 useEffect 先于父组件执行，
+ * 维护自身的 depsRef 可确保同一渲染周期内读取到本帧最新依赖。
  */
 export function usePathRouting(deps: PathRoutingDeps) {
   const location = useLocation();
   const navigate = useNavigate();
-  // 自助改密页是怎么进来的：'push' = 从设置里点进来（压入过一条历史记录，取消等于浏览器后退）；
-  // 'direct' = 刷新、粘贴地址或前进后退直接打开（没有可退的，取消就地替换路径）；
-  // null = 当前不在自助改密页。强制改密页（/force-change-pwd）不走这套记录——
-  // 闸门的出口只有「改完」和「放弃」两条，都由 use-auth-flow 收尾。
+  // 记录自助修改密码页的进入方式：'push' 表示从设置面板点击进入（已压入浏览器历史记录，取消时执行后退）；
+  // 'direct' 表示通过刷新或直接访问 URL 打开（无前置应用内历史记录，取消时就地替换路径）；
+  // null 表示当前不在自助修改密码页。强制修改密码页（/force-change-pwd）不使用该记录，
+  // 其完成改密与取消登录出口均由 useAuthFlow 处理。
   const passwordEntry = useRef<'push' | 'direct' | null>(null);
-  // 上一次渲染时的路径：路径同步效果靠它判断「刚离开改密页」。
+  // 记录上一次处理的 pathname，供路由监听 useEffect 判断是否刚从修改密码页离开。
   const prevPathRef = useRef('');
   const depsRef = useRef(deps);
   const locationRef = useRef(location);
@@ -56,8 +56,8 @@ export function usePathRouting(deps: PathRoutingDeps) {
     navigateRef.current = navigate;
   });
 
-  // 路径归位：只认 /、/login、两个改密地址、/chat/:id。不带 id 的 /chat、
-  // 未知路径一律送回根路径；旧 /password 只认作别名，就地换成 /change-pwd。
+  // 路径规范化：仅保留 /、/login、两个修改密码路径及 /chat/:id；
+  // 旧路径 /password 就地替换为 /change-pwd，缺少会话 ID 的 /chat 与其他未知路径统一重定向至根路径。
   useEffect(() => {
     const pathname = location.pathname;
     if (pathname === LEGACY_PASSWORD_PWD) {
@@ -77,8 +77,8 @@ export function usePathRouting(deps: PathRoutingDeps) {
     }
   }, [location.pathname, navigate]);
 
-  // 路径驱动聊天状态：前进后退或代码导航在 / 与 /chat/:id 之间切换时，
-  // 把对应的会话带到台前。取代原来手写的历史监听。
+  // 监听路径变化以同步聊天视图状态：当浏览器前进、后退或程序导航在 / 与 /chat/:id 之间切换时，
+  // 切换至对应的会话或新建对话视图。
   useEffect(() => {
     const pathname = location.pathname;
     const current = depsRef.current;
@@ -88,14 +88,14 @@ export function usePathRouting(deps: PathRoutingDeps) {
     }
     if (pathname === SELF_CHANGE_PWD) {
       if (passwordEntry.current === null) {
-        // 浏览器前进后退回到自助改密页：历史里这一条本来就是压入的。
+        // 通过浏览器前进或后退回到自助修改密码页时，对应历史记录条目原本由应用压入，记为 'push'。
         passwordEntry.current = 'push';
       }
       prevPathRef.current = pathname;
       return;
     }
     if (pathname === FORCE_CHANGE_PWD) {
-      // 强制改密页不动聊天状态（拦截期间聊天主体不渲染）。
+      // 处于强制修改密码页时不改动聊天视图状态（强制修改密码状态下不渲染聊天主界面）。
       prevPathRef.current = pathname;
       return;
     }
@@ -107,7 +107,7 @@ export function usePathRouting(deps: PathRoutingDeps) {
       current.setView('chat');
     }
     if (pathname === '/login') {
-      // 已登录还站在 /login：送回根路径是 claimPath 的事，这里不动聊天状态。
+      // 已登录状态下位于 /login 时，由 claimPath 负责重定向至根路径，此处不改动聊天状态。
       return;
     }
     const wanted = chatIdFromPath(pathname);
@@ -119,14 +119,13 @@ export function usePathRouting(deps: PathRoutingDeps) {
     }
     const found = current.sessions.find((session) => session.id === wanted);
     if (found === undefined) {
-      // 地址里的会话不存在（被删了，或换账号重新登录）：回根路径重新来过。
+      // URL 中的会话 ID 在当前列表中不存在（已被删除或切换了登录账号），重置为新建对话并重定向至根路径。
       current.showNewChat();
       void navigate('/', {replace: true});
       return;
     }
     if (leavingPassword && wanted === current.activeId) {
-      // 从改密页退回来、会话没变：只切视图，不走 showSession/showNewChat，
-      // 输入框里没发出去的字原样留着。
+      // 从修改密码页返回且当前激活会话未变时，仅切换视图，不调用 showSession 重置输入框中未发送的文本。
       return;
     }
     if (wanted !== current.activeId) {
@@ -135,33 +134,28 @@ export function usePathRouting(deps: PathRoutingDeps) {
   }, [location.pathname, navigate]);
 
   /**
-   * 登录或引导完成后按当前路径认领状态：打开哪个会话、回根路径。
-   * 改密地址一概不认领——旧版 claimPath 会认领 /password，「登录后停在
-   * 密码页」正是改完密又被弹回改密页死循环的根。登录来自密码地址时一律
-   * 归位根路径；restore（刷新/深链恢复登录态）时只有自助改密页留在原页
-   * （改到一半刷新，应该能接着改）；强制页照旧归位——标记为真时渲染走
-   * 闸门分支，路径守卫马上把地址拉回 /force-change-pwd（拦截分支只看
-   * 标记不看地址，渲染不闪）。
+   * 登录成功、页面引导或网络恢复后，根据当前 URL 路径同步打开对应会话或回退至根路径：
+   * - login 模式下，若当前路径为修改密码路径或 /login，统一重定向至根路径，避免登录后仍停留在改密页；
+   * - restore 模式下（刷新页面或深链接恢复登录态），若位于自助修改密码页则保留在原页面以便继续输入；
+   *   若位于强制修改密码路径则先回退至根路径，当账号的 mustChangePassword 为 true 时，
+   *   useAuthFlow 的路由重定向逻辑会立即将路径固定回 /force-change-pwd（渲染分支仅依据状态标记，不会产生界面闪烁）。
    */
   function claimPath(list: Session[], mode: ClaimMode = 'login'): void {
     const {pathname} = locationRef.current;
     const current = depsRef.current;
     if (pathname === SELF_CHANGE_PWD) {
       if (mode === 'restore') {
-        // 在自助改密页上刷新：留在本页接着改。这种进入方式历史里没有
-        // 我们压入的那一条，取消走就地替换的路。
+        // 在自助修改密码页刷新恢复：保留在当前页面，因无应用内前置历史记录，进入方式记为 'direct'。
         passwordEntry.current = 'direct';
         return;
       }
       if (mode === 'recovery') {
-        // 服务刚回来：用户正在改密，别把他从这一页强制送走，也别动进入方式
-        //（从设置里点进来的，取消仍该是后退）。
+        // 网络恢复时若用户正位于自助修改密码页，保留当前页面与原有的进入方式不变。
         return;
       }
     }
     if (mode === 'recovery') {
-      // 网络恢复不是一次新登录：除会话地址外，任何页面都保持原样。
-      // 地址与聊天状态的同步由路径驱动效果负责，这里不去改地址栏。
+      // 网络恢复阶段仅处理 /chat/:id 会话路径，其余路径保持当前状态不变。
       if (chatIdFromPath(pathname) === null) {
         return;
       }
@@ -171,8 +165,7 @@ export function usePathRouting(deps: PathRoutingDeps) {
       pathname === FORCE_CHANGE_PWD ||
       pathname === '/login'
     ) {
-      // 已经登录了，密码地址和规范登录入口都没有停留的意义：回根路径，
-      // 聊天状态交给路径同步效果处理。
+      // 已完成登录时不再停留在修改密码路径或 /login，重定向至根路径，随后由路由监听 useEffect 同步聊天视图。
       void navigateRef.current('/', {replace: true});
       return;
     }
@@ -200,20 +193,20 @@ export function usePathRouting(deps: PathRoutingDeps) {
   }
 
   /**
-   * 从设置里进自助改密页：压入一条历史记录（取消等于浏览器后退），并记下
-   * 来路——改密成功后回到这里就地重新登录（契约见 session/password-return.ts）。
+   * 从设置面板进入自助修改密码页：标记为压入历史记录（取消时执行浏览器后退），
+   * 并记录进入改密页前的聊天路径，以便修改密码成功后返回原路径重新登录（见 session/password-return.ts）。
    */
   function markPasswordPushed() {
     passwordEntry.current = 'push';
     rememberChatReturn(locationRef.current.pathname);
   }
 
-  /** 自助改密页是不是压入过历史记录进来的：决定取消走后退还是就地替换。 */
+  /** 判断自助修改密码页是否通过压入历史记录进入，用于决定取消操作执行浏览器后退还是就地替换路径。 */
   function isPasswordPushed(): boolean {
     return passwordEntry.current === 'push';
   }
 
-  /** 退出登录/被强制退回登录页：清掉改密页的进入方式记录（来路的清零在 enterLogin）。 */
+  /** 退出登录或退回登录界面时清除自助修改密码页的进入方式记录（聊天返回路径在 enterLogin 中清除）。 */
   function resetPasswordEntry() {
     passwordEntry.current = null;
   }

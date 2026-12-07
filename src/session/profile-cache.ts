@@ -1,20 +1,18 @@
 import {isLocale, type Locale} from '../type/locale.ts';
 
-/** 用户名与语言的本地缓存键：多标签页同步（App 的 storage 监听）认它。 */
+/** 用户名与界面语言的本地存储键名，同时用于多标签页 storage 事件同步。 */
 export const profileCacheKey = 'h2bot-profile';
-// 头像缓存单独一个 key：dataURL 化以后可能有几 MB，混进 h2bot-profile 里
-// 一旦超配额，会连用户名带语言一起写不进去。分开存，一边失败不牵连另一边。
+// 自定义头像缓存使用独立键名：图片转换为 Data URL 后体积较大，与基础资料分键存储可避免超出
+// localStorage 配额时影响用户名和语言偏好的写入。
 export const avatarCacheKey = 'h2bot-avatar';
-// 主动登出标记（P7）：登出成功的标签页写入时间戳值，其他标签页收到
-// storage 事件立即回登录界面，不等下一次 401。服务器侧吊销（会话过期、
-// 账号停用）不写这个标记，仍由 401 保底处理——两者分工不同。
+// 主动退出登录的跨标签页同步标记：执行登出的标签页写入当前时间戳，其他同源标签页监听到
+// storage 事件后立即返回登录页。服务端会话过期或账号停用不写此标记，由 SSE 推送通道与 HTTP 401 响应处理。
 export const logoutMarkerKey = 'h2bot-logout';
 
 export type CachedProfile = {username: string; locale: Locale};
 
 /**
- * 把用户名和语言记在本地：接口服务连不上的时候，页面上还是知道「我是谁、
- * 我用哪种语言」，不用等服务器回来。
+ * 读取本地缓存的用户名与界面语言偏好，使后端服务不可达时前端仍能还原当前用户名与显示语言。
  */
 export function readCachedProfile(): CachedProfile | null {
   try {
@@ -45,7 +43,7 @@ export function saveCachedProfile(profile: CachedProfile): void {
 export function clearCachedProfile(): void {
   try {
     window.localStorage.removeItem(profileCacheKey);
-    // 退出登录把头像缓存连同资料一起清掉，维持「退出即清」的设计。
+    // 退出登录时同步清除本地缓存的资料与自定义头像数据。
     window.localStorage.removeItem(avatarCacheKey);
   } catch {
     return;
@@ -70,21 +68,19 @@ function readAvatarEntry(): CachedAvatar | null {
   }
 }
 
-/** 本地缓存的头像 dataURL，没有就 null。离线启动时先用它维持「我长什么样」。 */
+/** 读取本地缓存的自定义头像 Data URL；未缓存时返回 null，供离线启动时初始化头像展示。 */
 export function readCachedAvatarData(): string | null {
   const entry = readAvatarEntry();
   return entry !== null && entry.dataUrl !== '' ? entry.dataUrl : null;
 }
 
 /**
- * 把真头像抓取并转成 dataURL 存进本地：离线启动时优先显示它，不闪现默认图。
+ * 请求自定义头像资源并编码为 Data URL 存入 localStorage，使页面离线启动时可直接展示头像而不回退为默认图标。
  *
- * 头像地址是本仓库接口服务发出的同源相对路径，fetch 默认的 same-origin
- * 凭证模式会带上 login cookie，不算绕开 http.ts 直接调用接口。同一个地址已经
- * 缓存过就跳过，不重复抓取。超过 5MB（与上传门槛一致）不存：dataURL 编码
- * 还要再胀大约三分之一，太大写不进配额也没有意义。离线、抓取失败、配额
- * 不够（QuotaExceededError）都静默放弃，界面退回现状（离线启动显示默认
- * 头像），不弹任何提示。
+ * 头像 URL 为同源相对路径，fetch 默认的 same-origin 凭证模式会自动携带 login cookie。
+ * 若缓存中的 URL 与目标 URL 一致则跳过重复请求；响应体超过 5MB（与头像上传大小上限一致）时不予缓存，
+ * 避免 Base64 编码膨胀后超出 localStorage 配额。网络离线、请求失败或配额不足（QuotaExceededError）时
+ * 均静默忽略，离线启动时回退至默认头像。
  */
 export async function cacheAvatarData(url: string): Promise<void> {
   try {
@@ -120,9 +116,8 @@ export async function cacheAvatarData(url: string): Promise<void> {
 }
 
 /**
- * 写入主动登出标记（P7）：值是写入时刻的时间戳，只用来区分「新标记」，
- * 数值本身没有业务含义。storage 事件不派发给写入方标签页，所以写完标记
- * 的登出方不会被自己二次触发。
+ * 写入主动退出登录标记：存储值为当前时间戳，确保每次登出均能触发值变更事件。
+ * 浏览器的 storage 事件仅向其他同源标签页派发，当前执行登出的标签页不会重复触发。
  */
 export function writeLogoutMarker(): void {
   try {
@@ -133,9 +128,8 @@ export function writeLogoutMarker(): void {
 }
 
 /**
- * 登录后清掉登出标记：事件只认写入瞬间，墓碑不必留着。清除同样会广播
- * 一次 newValue 为 null 的 storage 事件，消费方只认 newValue 非 null 的
- * 写入，不会被误当成强制下线。
+ * 登录成功后移除退出登录标记：跨标签页同步仅依赖写入时刻的 storage 事件，无需保留该登出标记键。
+ * removeItem 会触发 newValue 为 null 的 storage 事件，监听方仅响应 newValue 非 null 的写入事件。
  */
 export function clearLogoutMarker(): void {
   try {

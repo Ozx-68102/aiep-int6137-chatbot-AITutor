@@ -15,7 +15,7 @@ import {TypewriterText} from './TypewriterText.tsx';
 import {WarningBox, type WarningItem} from './WarningBox.tsx';
 import {WELCOME_TEXT} from './welcome-text.ts';
 
-/** 正在编辑的那条提问：气泡 id、轮次编号、框里当前的文字。 */
+/** 当前处于编辑状态的用户消息：包含消息 id、轮次编号与输入框当前文本。 */
 type EditingState = {messageId: string; turnId: string; text: string};
 
 export function ChatMain({
@@ -49,15 +49,15 @@ export function ChatMain({
   enteringIds: Set<string>;
   onAnimationEnd: (id: string) => void;
   pending: boolean;
-  /** 要「打字机播放」的消息 id（轮次引擎登记）：只播放本轮刚收到的回答。 */
+  /** 需要执行打字机渐进播放的消息 id 集合（由轮次引擎登记），仅包含当前轮次刚到达的回答。 */
   presentIds: Set<string>;
-  /** 播放结束（放完或取消）：引擎据此把 id 移出登记。 */
+  /** 渐进播放结束（播放完毕或中止）时的回调，通知轮次引擎将该消息 id 移出集合。 */
   onPresentEnd: (id: string) => void;
   progressText: string | undefined;
   draft: string;
   inputLocked: boolean;
   sendLocked: boolean;
-  /** 「请等待 AI 回答完毕」轻提示：禁用发送按钮外壳的悬停浮层和触屏点按都走它。 */
+  /** 回答生成期间尝试发送时的轻提示回调，供触屏点击禁用发送按钮或按回车时触发。 */
   onWaitHint: () => void;
   onDraft: (value: string) => void;
   onSubmit: (event: SubmitEvent<HTMLFormElement>) => void;
@@ -67,12 +67,11 @@ export function ChatMain({
   onFeedback: (turnId: string, feedback: FeedbackValue) => Promise<void>;
 }) {
   const text = translations[locale];
-  // 滚动跟随：距底 48px 以内算贴底。贴底时内容变化自动滚到底；用户往上滚
-  // 就停止跟随，露出悬浮的「回到底部」圆形按钮。切换会话时 App.tsx 用 key 把
-  // 本组件整个重挂载，贴底状态自然复位。
+  // 底部自动滚动跟随：距离滚动容器底部 48px 以内视为处于底部。处于底部时内容高度增加会自动滚至最底；
+  // 用户向上滚动离开底部后暂停自动跟随，并展示「回到底部」悬浮按钮。切换会话时上层通过 key 重新挂载本组件，状态自动重置。
   const scrollRef = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
-  // atBottom 的 ref 镜像：播放每个周期调用 handleReveal，闭包里不能读到旧渲染的状态。
+  // 同步保存 atBottom 的最新值，供打字机定时回调 handleReveal 读取，避免闭包读取旧状态。
   const atBottomRef = useRef(true);
 
   function handleScroll() {
@@ -90,13 +89,13 @@ export function ChatMain({
     if (el === null) {
       return;
     }
-    // 一步滚到底，不用平滑滚动：平滑滚动的中间状态会把贴底判定又打回去。
+    // 直接将 scrollTop 设为最大高度而不使用平滑滚动，避免平滑滚动途中的中间位置重新触发非底部状态。
     el.scrollTop = el.scrollHeight;
     setAtBottom(true);
     atBottomRef.current = true;
   }
 
-  /** 打字机播放每个周期长高：贴底时持续跟随（消息数组不变，下面的效果指望不上）。 */
+  /** 打字机渐进渲染引起内容高度增长时，若当前处于底部则保持同步滚动（此时消息数组引用未变，不触发下方的 useEffect）。 */
   function handleReveal() {
     if (!atBottomRef.current) {
       return;
@@ -106,8 +105,8 @@ export function ChatMain({
       el.scrollTop = el.scrollHeight;
     }
   }
-  // 输入框自动长高：随内容增高，CSS 的 max-h-40 封顶后内部滚动。做成对
-  // draft 的 effect：草稿被程序性清空/恢复（切会话、被强制下线后回填）时高度也同步。
+  // 输入框高度自适应：随输入行数增加而扩展，达到 CSS max-h-40 上限后转为内部滚动。
+  // 在监听 draft 的 useEffect 中更新高度，使程序清空或恢复草稿时也能同步调整高度。
   const formRef = useRef<HTMLFormElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -119,8 +118,8 @@ export function ChatMain({
     el.style.height = `${el.scrollHeight}px`;
   }, [draft]);
 
-  // 编辑态：最后一轮的用户提问就地换成编辑框（docs/MESSAGE_ACTIONS.md 第三期）。
-  // 切换会话时 App.tsx 用 key 把整个 ChatMain 重挂载，没提交的编辑框跟着清掉。
+  // 消息编辑状态：将最后一轮用户提问原地替换为多行编辑框（见 docs/MESSAGE_ACTIONS.md）。
+  // 切换会话时上层通过 key 重新挂载 ChatMain，未提交的编辑状态随之清空。
   const [editing, setEditing] = useState<EditingState | null>(null);
   const editAreaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -132,7 +131,7 @@ export function ChatMain({
     el.style.height = `${el.scrollHeight}px`;
   }, [editing?.text]);
   const chatMessages = active?.messages ?? [];
-  // 贴底时跟着内容变化贴住底部：流式输出、新消息、编辑框长高都算。
+  // 处于底部时，随新消息追加、流式内容更新或编辑框高度变化保持滚动到底部。
   useEffect(() => {
     if (!atBottom) {
       return;
@@ -159,9 +158,8 @@ export function ChatMain({
     setEditing(null);
   }
 
-  // 欢迎语气泡只在「还没有任何消息」的会话视图出现：!active 是新对话初始视图，
-  // messagesKnown 且为空是新建后确认无历史的空会话。历史加载中（messagesKnown
-  // 为假）不显示，免得加载完成时被旧消息替换掉、闪现一下。
+  // 欢迎语气泡仅在确认无任何消息的会话视图中展示：!active 对应新建对话初始视图，
+  // messagesKnown 为真且消息列表为空对应无历史记录的空会话；历史消息加载期间（messagesKnown 为假）不展示，避免加载完成后闪烁。
   const showWelcome = !active || (active.messagesKnown && active.messages.length === 0);
   const welcomeClass = bubbleClass('assistant', false);
 
@@ -183,8 +181,8 @@ export function ChatMain({
           {active ? sessionTitle(active, text.newChat) : text.newChat}
         </h1>
       </header>
-      {/* 读屏播报收窄到这一处：只在本会话有等待中的回答时报「正在思考」，
-          空闲时为空。消息滚动容器不再整个 aria-live，改成 role="log"。 */}
+      {/* 屏幕阅读器状态播报区域：仅在当前会话等待回答时播报「正在思考」，空闲时置空；
+          下方消息滚动容器使用 role="log" 而非整块设置 aria-live。 */}
       <span className="sr-only" role="status" aria-live="polite">
         {pending ? text.thinking : ''}
       </span>
@@ -217,8 +215,7 @@ export function ChatMain({
                     message.role === 'assistant' &&
                     (message.failed === true || message.aborted === true)
                   ) {
-                    // 零文字的失败/被停轮：没有气泡，只有脚注，
-                    // 位置自然落在用户提问下方（docs/MESSAGE_ACTIONS.md）。
+                    // 无正文输出的失败或已中止轮次：不渲染空消息气泡，仅在用户提问下方渲染状态脚注与重试操作（见 docs/MESSAGE_ACTIONS.md）。
                     const classes = bubbleClass('assistant', false);
                     return (
                       <div key={message.id} className={`${classes.wrap} group`}>
@@ -288,9 +285,8 @@ export function ChatMain({
                 }
                 const classes = bubbleClass(message.role, entering);
                 if (editing !== null && editing.messageId === message.id) {
-                  // 编辑态：气泡原地换成自动长高的编辑框，右下角「取消」「发送」。
-                  // Enter/「发送」发出、Shift+Enter 换行、Esc 取消
-                  //（docs/MESSAGE_ACTIONS.md 第三期）。
+                  // 消息编辑模式：将原气泡替换为高度自适应的多行编辑框，下方提供取消与发送按钮；
+                  // 支持 Enter 提交、Shift+Enter 换行、Esc 取消编辑（见 docs/MESSAGE_ACTIONS.md）。
                   return (
                     <div key={message.id} className={classes.wrap}>
                       <div className="w-full max-w-[600px]">
@@ -346,7 +342,7 @@ export function ChatMain({
                     </div>
                   );
                 }
-                // 编辑按钮只给最后一轮的用户提问；流式输出中（pending）不出现。
+                // 仅最后一轮的用户提问可展示编辑按钮，且在回答生成期间（pending）隐藏。
                 const canEdit =
                   !pending && message.id === lastUserMessageId && message.turnId !== undefined;
                 return (
@@ -385,11 +381,9 @@ export function ChatMain({
                 );
               })
             : null}
-          {/* 欢迎语是合成气泡：只存在于无任何消息的会话视图（新会话开始），
-              首条消息一出现就退场，有历史的旧会话不追溯。不进消息表、不进请求
-              上下文、不带操作行（2026-11-06 决定）；文案固定繁中，出处见
-              welcome-text.ts。纯文本无 markdown 解析风险，不套 BubbleBoundary；
-              也不是真消息，不登记 enteringIds 进场动画。 */}
+          {/* 欢迎语为前端合成的静态提示气泡：仅在无消息的空会话视图中渲染，首条消息发出后即隐藏，
+              不写入会话消息列表或请求上下文，也不附带底部操作栏；文案固定为繁体中文（来源见 welcome-text.ts）。
+              内容为静态纯文本，无需包裹 BubbleBoundary，也不添加新消息进场动画。 */}
           {showWelcome ? (
             <div className={welcomeClass.wrap}>
               <p lang={htmlLang['zh-TW']} className={welcomeClass.bubble}>
@@ -410,8 +404,8 @@ export function ChatMain({
           </button>
         ) : null}
       </div>
-      {/* 警示横幅：聊天滚动区与输入区之间的流内兄弟节点。分隔线固定在输入区上方，
-          横幅坐在线的正上方，出现时压缩滚动区高度、不遮挡内容；多条纵向堆叠。 */}
+      {/* 会话警示横幅区域：作为滚动区与底部输入区之间的文档流内节点，位于输入区顶部分隔线上方；
+          展开时自动缩减上方滚动区高度而不遮挡消息内容，多条横幅按顺序纵向排列。 */}
       {warnings.length > 0 ? (
         <div className="px-4 pt-3">
           {warnings.map((warning) => (
@@ -426,9 +420,8 @@ export function ChatMain({
           ))}
         </div>
       ) : null}
-      {/* 底部输入条：padding-bottom 取 max(1rem, 安全区)——iPhone 刘海屏/
-          横屏下发送按钮不再贴进圆角（N10；env() 生效前提是 index.html 的
-          viewport meta 带 viewport-fit=cover）。 */}
+      {/* 底部输入栏：padding-bottom 取 max(1rem, env(safe-area-inset-bottom))，
+          适配移动端底部安全区域（依赖 index.html 中 viewport meta 的 viewport-fit=cover）。 */}
       <div className="border-t border-stone-300 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <form ref={formRef} className="flex items-end gap-2" onSubmit={onSubmit}>
           <textarea
@@ -442,13 +435,11 @@ export function ChatMain({
             disabled={inputLocked}
             onChange={(event) => onDraft(event.target.value)}
             onKeyDown={(event) => {
-              // Enter 发送、Shift+Enter 换行。输入法组合期的回车是在选词
-              // （isComposing），不算发送——中文打字不会误发。
+              // Enter 触发发送，Shift+Enter 换行；输入法组合输入期间（isComposing）按回车用于确认候选词，不触发发送。
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 if (pending) {
-                  // pending 期间 Enter 不发送：弹和禁用发送按钮同一句轻提示。
-                  // 选「给提示」而不是静默：框里正打着字，静默会像键盘失灵。
+                  // 回答生成期间按回车不发送，弹出等待当前回答结束的轻提示以明确反馈交互状态。
                   onWaitHint();
                   return;
                 }
@@ -468,16 +459,15 @@ export function ChatMain({
                 <CircleStop aria-hidden="true" />
               </button>
             ) : (
-              // pending 且输入框有字：停止按钮换成禁用的发送按钮（维护者决定的行为）；
-              // 清空输入（全选删除）停止按钮就回来。disabled 按钮不响应鼠标
-              // 事件——悬停浮层（daisyUI tooltip）和点按提示都放在外壳 span 上，
-              // 按钮加 pointer-events-none 让 hover/点按可靠地落到外壳。
+              // 回答生成期间若输入框内已有草稿文本，将停止按钮切换为禁用态发送按钮；清空输入后恢复为停止按钮。
+              // 原生 disabled 按钮不派发鼠标事件，因此将悬停提示（daisyUI tooltip）与点击事件绑定在外层 span 上，
+              // 并为内部按钮设置 pointer-events-none 以确保事件落到外层容器。
               <span
                 className="tooltip tooltip-top shrink-0"
                 data-tip={text.waitForReply}
                 onClick={() => {
-                  // 触屏没有悬停，浮层出不来：点按外壳用轻提示给同一句话。
-                  // 有悬停能力的设备已经有 tooltip，不再重复弹。
+                  // 触屏设备不支持鼠标悬停显示 tooltip，点击外层容器时通过轻提示展示等待提示；
+                  // 支持悬停的桌面设备已展示 tooltip，不再重复弹出。
                   if (window.matchMedia('(hover: none)').matches) {
                     onWaitHint();
                   }

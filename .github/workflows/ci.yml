@@ -1,12 +1,12 @@
-# 持续集成：push 到 main、以及所有 pull request，都会跑这个工作流。
-# 分支名规矩见根目录 AGENTS.md 的「Git」一节（Conventional Branch），
-# 功能分支靠 pull_request 这条触发，不用把每个分支名都列进来。
+# 持续集成工作流：推送至 main 分支及所有 Pull Request 时触发。
+# 分支命名规范遵循 Conventional Branch（详见根目录 AGENTS.md「Git」一节），
+# 功能分支通过 pull_request 事件触发，无需逐一列举分支名。
 #
-# 两个作业并行：前端检查 + 构建，后端检查。
-# 这里只做静态检查和构建验证，故意不跑数据库迁移、不起服务、不跑测试：
-#   - CI 环境没有 PostgreSQL 和 Redis，迁移和服务启动都要连它们，跑了必失败；
-#   - 本仓库没有自动化测试（见 AGENTS.md 的「验收」），所以没有测试步骤。
-# 迁移怎么办：结构变更走 Alembic，验证方式见 server/AGENTS.md 的「迁移」一节。
+# 包含两个并行作业：前端静态检查与构建验证、后端静态检查。
+# 本工作流仅执行静态检查与构建验证，不执行数据库迁移、服务启动或自动化测试：
+#   - CI 环境未部署 PostgreSQL 与 Redis，数据库迁移与服务启动依赖上述组件；
+#   - 本仓库未设自动化测试框架（详见 AGENTS.md「验收」一节）。
+# 数据库表结构变更通过 Alembic 管理，验证流程见 server/AGENTS.md「迁移」一节。
 
 name: CI
 
@@ -22,30 +22,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # pnpm 版本显式固定为 12.16.1，与 package.json 的 packageManager 字段、
-      # docs/TECH.md 的版本表保持一致，不让 action 自己去猜。
-      # 必须放在 setup-node 之前，下面的 cache: pnpm 才找得到 pnpm 命令。
+      # 显式固定 pnpm 版本为 12.16.1，与 package.json 的 packageManager 字段及
+      # docs/TECH.md 版本表保持一致。该步骤须置于 setup-node 之前，以便后续启用 pnpm 缓存。
       - uses: pnpm/action-setup@v4
         with:
           version: 12.16.1
 
-      # Node 版本读 .nvmrc（lts/jod，即 Node 22 系），与本地开发环境同源；
-      # cache: pnpm 缓存 pnpm store，加速依赖安装。
+      # Node 版本读取自 .nvmrc（lts/jod，即 Node 22），与本地开发环境保持一致；
+      # cache: pnpm 用于缓存 pnpm store 以加速依赖安装。
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
           cache: pnpm
 
-      # 严格按 pnpm-lock.yaml 安装：锁文件和 package.json 对不上就直接失败，
-      # 保证 CI 装的依赖和本地、和这次提交完全一致。
+      # 严格依据 pnpm-lock.yaml 安装依赖：若锁文件与 package.json 不一致则直接失败，
+      # 确保 CI 安装的依赖版本与当前提交锁定的版本一致。
       - run: pnpm install --frozen-lockfile
 
-      # 仓库现成的一键检查（package.json 的 check 脚本）：
-      # oxlint（代码规范）+ oxfmt --check（格式，只查不改）+ tsc --noEmit（类型）。
+      # 执行前端静态检查（对应 package.json 的 check 脚本）：
+      # 包含 oxlint（代码规范）、oxfmt --check（只读格式检查）与 tsc --noEmit（类型检查）。
       - run: pnpm check
 
-      # 再完整构建一次确认能出产物（build = tsc --noEmit + vite build，产物在 dist/）。
-      # 构建成功不代表产物齐全，所以最后确认入口页面 dist/index.html 真的存在。
+      # 执行生产构建以验证打包流程（包含 tsc --noEmit 与 vite build，产物输出至 dist/），
+      # 并校验入口文件 dist/index.html 是否已生成。
       - run: pnpm build
       - run: test -f dist/index.html
 
@@ -58,23 +57,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # uv 负责装 Python 和依赖；enable-cache 缓存 uv 的下载目录，加速后续运行。
-      # 缓存键按 server/uv.lock 算，锁文件不变就不重新下。
+      # 使用 uv 管理 Python 运行时与依赖；开启缓存并以 server/uv.lock 计算缓存键，
+      # 锁文件未变更时直接复用已下载的包缓存。
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
           cache-dependency-glob: server/uv.lock
 
-      # Python 版本按 server/.python-version（3.13）显式装好；
-      # uv sync 也读这个文件，两边不会冲突。
+      # 依据 server/.python-version（3.13）显式安装 Python 运行时，与 uv sync 使用同一版本配置。
       - run: uv python install 3.13
 
-      # 严格按 server/uv.lock 安装依赖。只装依赖，不连数据库、不起服务。
+      # 严格依据 server/uv.lock 同步依赖，不连接数据库且不启动服务进程。
       - run: uv sync --frozen
 
-      # 后端检查（与 scripts/check-server.sh 在本地跑的是同样三项）：
-      # ruff check 查代码规范，ruff format --check 只查格式、不改文件，
-      # basedpyright 做类型检查（standard 档，配置在 server/pyproject.toml）。
+      # 执行后端静态检查（与本地 scripts/check-server.sh 检查项一致）：
+      # 包含 ruff check（代码规范）、ruff format --check（只读格式检查）
+      # 与 basedpyright（standard 级别类型检查，配置见 server/pyproject.toml）。
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run basedpyright

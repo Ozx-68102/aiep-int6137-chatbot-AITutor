@@ -14,20 +14,17 @@ import {
 import {PasswordStrength} from '../settings/PasswordStrength.tsx';
 import {Modal} from '../shell/Modal.tsx';
 
-/** 管理员账号的密码最小长度：跟后端 min_length_for_role('admin') 同一道门槛。 */
+/** 管理员账号密码最小长度，与后端 min_length_for_role('admin') 的密码策略限制保持一致。 */
 const MIN_PASSWORD_LENGTH_ADMIN = 8;
 
 /**
- * 控制台的「修改我的密码」弹窗：管理员改自己的密码，跟聊天侧共用后端
- * /api/password 这一个端点（server/src/server/routes/auth.py 的注释明写
- * 「聊天页和控制台共用这一个端点」），提交走 src/api/profile.ts 里现成的
- * changePassword 封装。成功即吊销该账号全部登录——控制台自己的登录也会
- * 失效，回登录界面用新密码重新登录。
+ * 控制台「修改我的密码」弹窗：管理员修改自身密码，与聊天侧共用后端 /api/password 接口，
+ * 通过 src/api/profile.ts 中的 changePassword 提交请求。修改成功后服务端会注销该账号的全部会话，
+ * 控制台当前登录态随之失效，界面切回登录表单以使用新密码重新登录。
  *
- * 纯自助入口：服务器端不对控制台做强制改密（维护者的永久决定），这里
- * 也没有任何强制逻辑。输入过滤、提交前的硬门槛和密码强度表都复用聊天侧
- * 改密页的现成模块（settings/password-strength），最小长度换成管理员的
- * 8 位。弹窗里事先写明「修改成功后所有设备下线」，别等成功了才发现。
+ * 该弹窗为自助修改入口，服务端不对控制台实施强制修改密码。输入字符过滤、客户端前置校验与
+ * 密码强度评估均复用 settings/password-strength 模块，最小长度设为管理员要求的 8 位。
+ * 弹窗顶部预先提示修改成功后所有已登录设备均会下线。
  */
 export function ChangeMyPasswordDialog({
   locale,
@@ -39,33 +36,33 @@ export function ChangeMyPasswordDialog({
 }: {
   locale: Locale;
   open: boolean;
-  /** 当前登录的管理员用户名（密码不能包含它）；这一页拿不到就 null。 */
+  /** 当前登录的管理员用户名（用于校验密码不得包含用户名）；无法获取时为 null。 */
   username: string | null;
   onClose: () => void;
-  /** 改密成功：服务器已吊销全部登录，控制台回登录界面并给一条提示。 */
+  /** 修改密码成功：服务端已注销该账号全部会话，控制台切回登录界面并展示提示。 */
   onSuccess: () => void;
-  /** 提交收到 401：登录态已失效，带着服务器给的说法回登录界面。 */
+  /** 提交返回 401：当前会话已失效，切回登录界面并显示本地化的会话过期提示。 */
   onReLogin: (detail: string | null) => void;
 }) {
   const text = translations[locale];
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  // 门槛错误优先于可能残留的服务端错误：它是最近一次提交尝试的结果。
+  // 客户端前置校验错误优先于先前残留的服务端错误，对应最近一次提交尝试的结果。
   const [gateError, setGateError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const blocked = busy || oldPassword === '' || newPassword === '' || confirmPassword === '';
   const shownError = gateError ?? error;
-  // 门槛错误和连接保底文案都是本地三语文案，按界面语言标注；其余的服务端
-  // 消息（detail）固定是简体中文，标 zh-Hans 让浏览器按中文字体渲染。
+  // 客户端前置校验错误直接使用当前界面的 htmlLang[locale]；服务端与网络错误的 lang 属性
+  // 由 errorLang 判定，命中本地化词条时标为 htmlLang[locale]，回退至后端简中 detail 时标为 zh-Hans。
   const shownErrorLang =
     shownError === gateError || shownError === null
       ? htmlLang[locale]
       : errorLang(shownError, locale);
 
-  // 每次打开都是干净的一张表单：上一次输的密码和错误提示都不留。open 变了
-  // 就在渲染里把状态调过来（Modal.tsx 同款做法），不用效果，避免级联渲染。
+  // 每次打开弹窗时清空上一次输入的密码与错误提示。在渲染阶段根据 open 变化直接同步状态
+  // （与 Modal.tsx 一致），不通过 useEffect 重置，避免触发额外的级联渲染。
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
@@ -83,8 +80,8 @@ export function ChangeMyPasswordDialog({
     if (blocked) {
       return;
     }
-    // 客户端硬门槛：跟聊天侧改密页同一套（长度、弱口令名单），最小长度用
-    // 管理员这道（8 位）。能在本地判定的提前拦掉，后端仍然会再拦一道。
+    // 客户端前置校验：复用与学生端修改密码页一致的长度与弱口令规则，最小长度取管理员的 8 位；
+    // 本地可判定的不合规输入直接拦截，服务端仍会执行完整的密码策略校验。
     const rejected = passwordRejected(newPassword, MIN_PASSWORD_LENGTH_ADMIN);
     if (rejected === 'tooShort') {
       setGateError(
@@ -101,16 +98,15 @@ export function ChangeMyPasswordDialog({
     setError(null);
     try {
       await changePassword(oldPassword, newPassword, confirmPassword);
-      // 成功：服务器已吊销该账号全部登录、清掉两边的 cookie，不用再调
-      // 退出登录，直接回控制台的登录界面。
+      // 修改成功：服务端已注销该账号全部会话并清除 cookie，无需额外调用退出接口，直接切回控制台登录界面。
       onSuccess();
     } catch (submitError) {
       if (submitError instanceof ApiError && submitError.status === 401) {
-        // 登录态已失效：回登录界面，带上服务器给的说法。
+        // 会话已失效：切回登录界面并显示本地化的会话过期提示。
         onReLogin(sessionExpiredText(submitError, locale));
         return;
       }
-      // 旧密码不对、两次不一致、太频繁（429）、连不上：都显示在弹窗里。
+      // 旧密码错误、两次输入不一致、请求过于频繁（429）或网络连接失败均在弹窗内显示。
       setError(explain(submitError, locale, text.connectionError));
     } finally {
       setBusy(false);
@@ -128,7 +124,7 @@ export function ChangeMyPasswordDialog({
         className="flex flex-col gap-4"
         onSubmit={(event) => {
           event.preventDefault();
-          // busy 时按钮已经禁用，这里再挡一道，防双击。
+          // blocked 为真时提交按钮已禁用，submit 内部会再次校验以防重复提交。
           void submit();
         }}
       >
@@ -136,7 +132,7 @@ export function ChangeMyPasswordDialog({
         <h2 id="admin-change-password-title" className="m-0 pr-10 text-xl" lang={htmlLang[locale]}>
           {text.changeMyPassword}
         </h2>
-        {/* 事先写明后果：改密成功即吊销该账号全部登录，含控制台自己这条。 */}
+        {/* 预先提示：修改密码成功后将注销该账号的全部会话（包括当前控制台会话）。 */}
         <div className="alert bg-base-100" role="status">
           <TriangleAlert className="size-5 shrink-0 text-warning" aria-hidden="true" />
           <span className="min-w-0 flex-1 wrap-break-word" lang={htmlLang[locale]}>

@@ -1,9 +1,9 @@
-"""给 login_token.expires_at 建索引。
+"""为 login_token.expires_at 列建立索引。
 
-过期令牌的清扫（DELETE ... WHERE expires_at <= now()）原来挂在每个带
-cookie 的请求路径上、走全表扫；现在挪进了后台周期任务（app.py 的
-_sweep_expired_tokens_loop）。这条 DELETE 和令牌校验里
-expires_at > now() 的条件都用这个索引（依据见
+过期登录令牌清扫（DELETE ... WHERE expires_at <= now()）原先在每次携带 cookie
+的请求路径上同步执行并触发全表扫描，现已移至后台定时任务（security/tokens.py 的
+sweep_expired_tokens_loop）。定时清扫语句与令牌有效性校验中的
+expires_at > now() 过滤条件均使用该索引（详见
 docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md「令牌表与定时清扫」一节）。
 
 Revision ID: 0001

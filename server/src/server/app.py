@@ -1,8 +1,9 @@
-"""应用装配：建 app，挂 lifespan、中间件、异常处理器和路由。
+"""应用入口装配：创建 FastAPI 实例，挂载生命周期、中间件、异常处理器与路由。
 
-业务实现分布在 routes/（端点）、streaming/（流式中继）、security/（账号、
-令牌、cookie）、history.py（上游历史缓存与合并）、errors.py（异常处理器
-与共享文案）、upstream/（FastGPT 客户端持有点）；本文件只做装配。
+业务逻辑按职责划分在各子模块中：routes/（HTTP 端点）、streaming/（流式中继）、
+security/（账号鉴权、令牌与 cookie）、history.py（上游历史缓存与当前轮次合并）、
+errors.py（全局异常处理器与共用提示文案）以及 upstream/（FastGPT 客户端管理）；
+本模块仅负责顶层应用装配。
 """
 
 from fastapi import FastAPI

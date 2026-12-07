@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     fastgpt_base_url: str = ""
     fastgpt_api_key: SecretStr = SecretStr("")
     fastgpt_app_id: str = ""
-    # 等上游的读超时（秒）：管「等上游第一个字节」和「两块字之间」这两件事。
+    # 上游请求读取超时（秒）：约束等待首字节响应及流式相邻数据块的最大间隔。
     fastgpt_read_timeout_seconds: float = Field(default=30.0, gt=0)
     database_host: str = Field(min_length=1)
     database_port: int = Field(ge=1, le=65535)
@@ -45,10 +45,10 @@ class Settings(BaseSettings):
     redis_key_ttl_seconds: int = Field(ge=1)
     redis_user: str = Field(min_length=1)
     redis_password: SecretStr = Field(min_length=1)
-    # Turnstile 人机验证（登录接口的门槛）。secret 只在服务端；hostnames 是
-    # siteverify 返回的前端主机名允许名单（逗号分隔）：开发填 localhost，
-    # 生产填真实域名、不得包含 localhost / 127.0.0.1。两项有任何一项没配，
-    # 登录一律 403（server/turnstile.py，宁可挡住不放开）。
+    # Turnstile 人机验证配置（用于登录接口前置验证）。turnstile_secret 仅保存在服务端；
+    # turnstile_hostnames 为允许的前端主机名列表（逗号分隔），开发环境填 localhost，
+    # 生产环境填真实域名且不含 localhost 或 127.0.0.1。缺任一配置时登录接口采取默认拒绝
+    # （fail-closed）策略，统一返回 HTTP 403（见 server/turnstile.py）。
     turnstile_secret: SecretStr = SecretStr("")
     turnstile_hostnames: str = ""
 

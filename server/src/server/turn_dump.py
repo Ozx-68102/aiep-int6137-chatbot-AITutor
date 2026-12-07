@@ -1,18 +1,17 @@
-"""一站排查一轮聊天的状态：Redis 的半截回复和数据库 message 表并排读出来。
+"""单轮对话状态诊断工具：并排读取指定会话在 Redis 的进行中回复缓存与数据库 message 表。
 
-只读工具：不写任何数据，不改任何状态。一轮卡在「还在写」、页面上出现
-说不清的失败、或者怀疑两边存的不是一个样子时，先跑一遍它，看看两边
-各存了什么、对不对得上。
+本工具为只读命令行脚本，不修改任何数据库或缓存状态，用于在轮次异常滞留、前端展示状态异常
+或排查缓存与持久化记录一致性时查看两侧实时数据。
 
-用法（在 server/ 目录里执行）：
+用法（在 server/ 目录下执行）：
 
     uv run python -m server.turn_dump <session_id> [turn_id]
 
-- session_id 就是会话 id（对话请求里的 chat_id）。
-- turn_id 可选：给了就把 message 表里属于那一轮的行用 >> 标出来。
+- session_id：会话 UUID（对应对话请求中的 chat_id）。
+- turn_id：可选的轮次 UUID；传入时在 message 表输出中以 >> 标记该轮次对应的记录行。
 
-本机 PostgreSQL 和 Redis 都要在运行。输出带用户提问和回答的首尾各 40 字，
-别贴进公开渠道。
+运行前需确保本地或目标 PostgreSQL 与 Redis 服务可访问。输出结果包含用户提问与助手回复的
+首尾各 40 个字符预览，请勿粘贴至公开渠道。
 """
 
 import asyncio
@@ -51,12 +50,11 @@ def main(argv: list[str]) -> int:
 
 
 def _dump_reply_store(session_id: UUID) -> None:
-    """Redis 里的半截回复：正在写（或刚结束）那一轮的现场。"""
+    """读取并输出指定会话在 Redis 中的进行中回复缓存。"""
     print(f"== Redis 进行中回复缓存（会话 {session_id}）==")
     try:
-        # read_partial 换成了异步（redis.asyncio）。本工具是同步 CLI，
-        # 进程里没有运行中的事件循环：asyncio.run 临时起一个把这次读取
-        # 跑完，用完即弃，单例客户端绑在临时循环上没有副作用。
+        # read_partial 为异步协程（基于 redis.asyncio），本脚本为同步 CLI 入口，
+        # 通过 asyncio.run 创建临时事件循环执行单次读取即可。
         partial = asyncio.run(read_partial(session_id))
     except RedisError as error:
         print(f"读取 Redis 失败：{error}")
@@ -75,7 +73,7 @@ def _dump_reply_store(session_id: UUID) -> None:
 
 
 def _dump_messages(session_id: UUID, turn_id: UUID | None) -> None:
-    """数据库 message 表：我们自己存的那一份正式记录。"""
+    """读取并输出指定会话在数据库 message 表中的持久化记录。"""
     print(f"== 数据库 message 表（会话 {session_id}）==")
     rows = chat_log.read_messages(session_id)
     if not rows:
@@ -101,7 +99,7 @@ def _dump_messages(session_id: UUID, turn_id: UUID | None) -> None:
 
 
 def _preview(text: str) -> str:
-    """首尾各 40 字；本来就短的整个输出。"""
+    """截取文本首尾各 40 个字符作为单行预览；短文本原样返回。"""
     if text == "":
         return "（空）"
     if len(text) <= _PREVIEW_CHARS * 2:

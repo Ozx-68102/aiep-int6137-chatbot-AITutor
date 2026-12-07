@@ -6,9 +6,9 @@ import {translations} from '../../i18n/index.ts';
 import {htmlLang, type Locale} from '../../type/locale.ts';
 
 /**
- * 管理员控制台的登录表单，样子照学生端的登录页：整页居中一张卡片，
- * 服务器给的中文错误显示成表单红字。不带语言切换——控制台的语言
- * 进来就定好（本地记过就用记的，没有就随系统），这样就够用。
+ * 管理员控制台登录表单，采用与学生端登录页一致的整页居中卡片布局，
+ * 错误提示采用默认深色文字配红色警示图标。表单不提供语言切换控件，
+ * 界面语言在进入页面时由本地缓存或系统语言确定。
  */
 export function AdminLoginForm({
   locale,
@@ -19,33 +19,30 @@ export function AdminLoginForm({
 }: {
   locale: Locale;
   error: string | null;
-  /** 登录表单上方的中性提示（比如「密码已修改，请用新密码重新登录」）。 */
+  /** 登录表单上方的中性状态提示（例如修改密码成功后的重新登录提示）。 */
   notice?: string | null;
   busy: boolean;
-  /** 人机验证通过后带着一次性令牌调用。返回值决定按钮下一步：'failure'
-   * 锁按钮直到改动用户名或密码；'connection' 保持可点、直接重试；
-   * 'ok' 整页即将切走。 */
+  /** 人机验证通过后携带一次性令牌调用。返回值决定提交按钮后续状态：
+   * 'failure' 锁定按钮直至修改用户名或密码；'connection' 保持可点击以便直接重试；
+   * 'ok' 表示登录成功并即将切换视图。 */
   onSubmit: (username: string, password: string, turnstileToken: string) => Promise<LoginOutcome>;
 }) {
   const text = translations[locale];
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  // 点「登录」之后的转圈期：等脚本、人机验证、登录请求三段全覆盖，按钮
-  // 禁用并持续转圈，落到终态（成功或任何一种失败）才停。
+  // 点击登录后的加载状态：覆盖等待验证脚本、执行人机验证与发送登录请求三个阶段，
+  // 期间禁用提交按钮并显示加载指示器，直至进入成功或失败终态。
   const [working, setWorking] = useState(false);
-  // 失败锁：服务器拒绝（密码不对等）或验证没通过后禁用按钮，直到改动
-  // 用户名或密码。
+  // 失败锁定状态：服务端拒绝登录或人机验证未通过时禁用提交按钮，直至用户修改输入。
   const [locked, setLocked] = useState(false);
-  // 点击后等脚本超时（连不上 Cloudflare）：本地的连接提示，不锁按钮。
+  // 等待验证脚本加载超时（无法连接 Cloudflare）时显示本地连接错误提示，不锁定按钮。
   const [scriptGone, setScriptGone] = useState(false);
-  // Turnstile widget：点「登录」才渲染；失败/成功现场原地保留，改动
-  // 用户名或密码才移除。容器 ref 建在组件里传给 hook，不混进 hook 的
-  // 返回值（渲染中不读 ref）。
+  // Turnstile 验证组件：点击登录后再挂载渲染，验证结果保留至用户修改用户名或密码时移除。
+  // 容器 ref 在组件内创建并传入 hook，避免作为 hook 返回值在渲染期间被读取。
   const turnstileRef = useRef<HTMLDivElement | null>(null);
   const turnstile = useTurnstile('admin_login', turnstileRef);
-  // 提交在验证通过的回调里触发，时刻可能晚于点击：输入值走 ref 镜像读，
-  // 用户在等验证期间改过字段也用最新的。镜像放在效果里做：渲染期间写
-  // ref 是被禁止的（react/refs）。
+  // 登录请求在人机验证通过的异步回调中触发，触发时刻晚于点击时刻；通过 ref 读取最新输入值。
+  // React 禁止在渲染期间写入 ref（react/refs），因此在 useEffect 中同步最新值。
   const usernameRef = useRef(username);
   const passwordRef = useRef(password);
   useEffect(() => {
@@ -53,13 +50,13 @@ export function AdminLoginForm({
     passwordRef.current = password;
   });
   const blocked = busy || working || locked || username.trim() === '' || password === '';
-  // 本地的连接提示优先：它是最近一次点击的结果。connectionError 是三语
-  // 本地化文案，lang 按界面语言标。
+  // 本地连接错误提示优先于父级传入的错误，对应最近一次点击的结果。
+  // 错误行的 lang 属性由 errorLang 判定：命中本地化词条时标为 htmlLang[locale]，
+  // 回退至后端返回的简体中文 detail 时标为 zh-Hans。
   const shownError = scriptGone ? text.connectionError : error;
 
-  // 用户名或密码的任何改动都算「重来」：解锁按钮、清本地连接提示、移除
-  // widget（失败/成功现场只保留到这一刻）。进行中的验证/提交（working）
-  // 不打断。
+  // 修改用户名或密码时重置失败状态：解除按钮锁定、清除本地连接错误提示并卸载验证组件；
+  // 若当前正处于验证或请求进行中（working），则不中断流程。
   function dismissFailure() {
     if (working) {
       return;
@@ -69,9 +66,8 @@ export function AdminLoginForm({
     turnstile.hide();
   }
 
-  // 点「登录」：立刻开始转圈，然后等脚本 → 渲染 widget → 验证通过后带
-  // 令牌提交。每一段都有确定的终点（脚本等待有上限、挑战有 widget 自己的
-  // 回调、请求有 15 秒超时），转圈不会无限转。
+  // 点击登录：立即进入加载状态，依次等待验证脚本就绪、渲染验证组件、验证通过后携带令牌提交。
+  // 各阶段均有明确的结束条件（脚本加载超时上限、验证组件结果回调、请求 15 秒超时），加载状态不会无限挂起。
   function startLogin() {
     setWorking(true);
     setScriptGone(false);
@@ -88,7 +84,7 @@ export function AdminLoginForm({
       onFailed: (reason) => {
         setWorking(false);
         if (reason === 'script') {
-          // 连不上 Cloudflare：与输入内容无关，不锁按钮，再点直接重试。
+          // 无法加载 Cloudflare 验证脚本：与输入内容无关，不锁定按钮，可直接再次点击重试。
           setScriptGone(true);
           return;
         }
@@ -103,7 +99,7 @@ export function AdminLoginForm({
         className="card w-full max-w-sm border border-base-300 bg-base-100"
         onSubmit={(event) => {
           event.preventDefault();
-          // busy 时按钮已经禁用，这里再挡一道，防双击和回车绕过。
+          // blocked 为真时提交按钮已禁用，此处再次拦截以防止双击或回车重复触发。
           if (blocked) {
             return;
           }
@@ -141,7 +137,7 @@ export function AdminLoginForm({
               }}
             />
           </label>
-          {/* Turnstile 人机验证 widget：点「登录」才渲染；现场保留到改动输入为止。 */}
+          {/* Turnstile 人机验证容器：点击登录后挂载，保留至用户修改输入内容时移除。 */}
           <div ref={turnstileRef} className="flex justify-center" />
           {shownError ? (
             <p

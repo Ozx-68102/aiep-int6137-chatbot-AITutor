@@ -10,7 +10,7 @@ import {
 import type {Locale} from '../type/locale.ts';
 
 type MultiTabSyncDeps = {
-  /** 登出广播要调的入口走 ref：监听只注册一次，不把它变成效果依赖。 */
+  /** 登出广播回调通过 ref 传入，使 storage 事件监听器仅需注册一次，无需将其作为 useEffect 依赖项。 */
   enterLoginGuardedRef: {current: ((detail: string | null) => void) | null};
   setLocale: (locale: Locale) => void;
   setUsername: (username: string) => void;
@@ -18,35 +18,27 @@ type MultiTabSyncDeps = {
 };
 
 /**
- * 多标签页同步：其他标签页改资料/头像、主动登出，经由 localStorage 的
- * storage 事件当场应用到本页。
+ * 多标签页状态同步：监听 localStorage 的 storage 事件，将其他同源标签页的资料修改、头像更新与主动登出实时同步至当前页面。
  */
 export function useMultiTabSync(deps: MultiTabSyncDeps) {
-  // 异步流程可能跨渲染：依赖放进 ref，镜像在效果里做（渲染期间写 ref 被禁止）。
+  // 通过 useEffect 将最新依赖同步至 ref，避免在渲染期间写入 ref。
   const depsRef = useRef(deps);
   useEffect(() => {
     depsRef.current = deps;
   });
 
-  // 多标签页同步（N12 + P7）：其他标签页改语言/资料、主动登出，都经由
-  // localStorage 的 storage 事件当场广播过来，立即应用，不靠轮询。storage
-  // 事件只派发给「其他」标签页，写入方自己收不到，所以写了登出标记的
-  // 标签页不会被自己二次触发。服务器侧吊销（会话过期、账号停用）不在这
-  // 个监听的范围：它不写任何本地标记，仍由本页请求的 401 保底处理
-  // （handleAuthError）——两者分工不同。
+  // 监听跨标签页 storage 事件：其他标签页修改界面语言、用户名、头像或主动登出时，
+  // 浏览器会向除写入方以外的同源标签页派发 storage 事件，当前页面据此立即同步状态，无需轮询。
+  // 服务端主动注销会话（令牌过期、账号停用）不会写入 localStorage，由推送通道或请求的 401 响应处理（handleAuthError）。
   useEffect(() => {
     const {enterLoginGuardedRef, setLocale, setUsername, setAvatarUrl} = depsRef.current;
     function onStorage(event: StorageEvent) {
       if (event.key === logoutMarkerKey) {
-        // newValue 为 null 是登录方在清墓碑（openAccount），不是登出，不处理。
+        // newValue 为 null 表示其他标签页在登录成功后清理登出标记键（openAccount），无需处理。
         if (event.newValue !== null) {
-          // 别的标签页主动登出了：login cookie 全浏览器共享，本页的登录态
-          // 随之作废，立即进入登录界面路径，不等下一次 401。已经在
-          // 留在原页面的过期状态里时横幅挂着、输入锁着，就保持原地（enterLoginGuarded 的
-          // 语义），不升级成整页清空。
-          // 草稿存在 sessionStorage、按标签页各存各的：登出的那个标签页清不到
-          // 这一份，每个标签页听到广播都清自己的（对齐 signOut 里 clearAllDrafts
-          // 的「共用电脑不留半截字」）。
+          // 其他标签页已主动登出：由于 login cookie 在浏览器同源标签页间共享，当前页面的登录会话也已失效，
+          // 立即调用 enterLoginGuarded 处理（若当前已处于保留原页面的会话失效状态，则维持现状不清空页面）。
+          // 草稿保存在各标签页独立的 sessionStorage 中，需由各标签页在收到登出广播时自行清空，避免残留输入内容。
           clearAllDrafts();
           enterLoginGuardedRef.current?.(null);
         }
@@ -54,13 +46,13 @@ export function useMultiTabSync(deps: MultiTabSyncDeps) {
       }
       if (event.key === profileCacheKey || event.key === avatarCacheKey) {
         if (event.newValue === null) {
-          // 清缓存只发生在登出/被强制下线路径：主动登出由上面的登出标记接管，
-          // 服务器侧被强制下线照旧靠 401 保底处理。这里不做二次处理，更不会强制跳转页面。
+          // 清除资料缓存仅发生在登出或被动下线流程中：主动登出已由上方的 logoutMarkerKey 分支处理，
+          // 服务端侧会话失效则由推送通道或 401 响应处理，此处不重复触发跳转。
           return;
         }
         const cached = readCachedProfile();
         if (cached !== null) {
-          // 别的标签页改了语言或用户名：语言立即换，显示立即刷新。
+          // 其他标签页更新了界面语言或用户名，立即同步至当前页面状态。
           setLocale(cached.locale);
           setUsername(cached.username);
         }

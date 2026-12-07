@@ -26,7 +26,7 @@ export function RenameSession({
   const trimmed = draft.trim();
   const unchanged = trimmed === '' || trimmed === initialTitle.trim();
 
-  // 每次打开都把输入框里的内容换成当前名字。
+  // 每次打开弹窗时将输入框重置为当前会话标题并清除等待状态。
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);

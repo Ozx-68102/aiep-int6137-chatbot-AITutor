@@ -22,14 +22,13 @@ async def session_records(
     fastgpt: FastGPT,
     cached: bool = True,
 ) -> list[ChatRecord]:
-    """一场会话的全部历史。
+    """分页拉取指定会话在上游 FastGPT 中的完整对话记录。
 
-    刷新一次页面就要读一次历史，刷新得急了会把上游打垮（实测：上游连不上了，
-    每次失败在日志里留下两百多行）。这里留几秒的缓存：刷新多少次，
-    上游就只被问一次。
+    高频刷新页面会触发重复历史查询，增加上游负担并在上游故障时产生大量异常日志，
+    因此默认启用短时内存缓存（RECORDS_CACHE_SECONDS），合并短时间内的重复读取请求。
 
-    找记录要删的时候不能读缓存：缓存里可能是这一轮之前的那份，
-    少了刚写上去的那条。
+    执行轮次删除等需要最新记录写状态的操作时须传入 cached=False 绕过缓存，
+    避免读取到写入前的旧快照。
     """
     now = time.monotonic()
     if cached:
@@ -61,10 +60,10 @@ def _drop_stale_records(now: float) -> None:
 
 
 async def backfill_session(session_id: UUID) -> list[chat_log.StoredMessage]:
-    """把上游那一份复制进我们自己的表。
+    """从上游拉取存量旧会话的历史记录并回填至本地 message 表。
 
-    我们有了这张表以后，旧会话还没有记录。复制一份过来之后，
-    页面的历史就从我们这份来了。
+    本地表建立前的旧会话尚无本地消息记录，首次读取时执行一次回填，
+    此后会话历史统一由本地表提供。
     """
     fastgpt = upstream.require_client()
     try:
@@ -79,8 +78,8 @@ async def backfill_session(session_id: UUID) -> list[chat_log.StoredMessage]:
         chat_log.backfill, session_id, chat_log.rounds_from_records(records)
     )
     if not copied:
-        # 复制进数据库失败：不能接着按「表里没有记录」回一份空历史，
-        # 那会把一次写入故障伪装成「这场会话没有消息」。
+        # 回填写入数据库失败时返回 503，不可按空表返回空历史列表，
+        # 以免将数据库写入故障掩盖为空会话。
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             _BACKFILL_WRITE_ERROR,
@@ -92,15 +91,15 @@ def merge_current_turn(
     stored: list[chat_log.StoredMessage],
     partial: PartialReply,
 ) -> list[HistoryMessageResponse]:
-    """把 Redis 里当前这一轮接在历史后面。
+    """将本地数据库历史消息与 Redis 中的当前进行中回复缓存合并。
 
-    历史来自我们自己存的表：写完的轮次都在里面。正在写的那一轮还没结束，
-    Redis 里那份更新（有半截文字），用它把表里那一条补上。
+    已结束的轮次均保存在本地 message 表中；尚处于流式生成阶段的当前轮次在 Redis
+    中持有最新的流式增量内容与实时状态，此处用其补齐或覆盖本地表中的占位记录。
     """
-    # 轮次结局（还在写/失败/被停）只挂在回答行上：提问和回答共用一个
-    # 状态，两边都显示的话页面脚注会把同一条提示显示两遍。只有提问、
-    # 没有回答的轮次（上游一个字没写出来就被停、从上游复制来的旧会话）
-    # 留在提问行。
+    # 轮次状态标记（waiting / failed / aborted）仅附加在助手回复行上：同一轮次的
+    # 提问行与回复行在库中共用 status 字段，若两行同时标记会导致前端重复渲染状态脚注。
+    # 仅当某轮次只有用户提问而无助手回复行（如生成前被中止或从上游回填的单提问轮次）时，
+    # 才将状态标记保留在提问行上。
     turns_with_answer = {
         item.turn_id for item in stored if item.role == chat_log.ROLE_ASSISTANT
     }
@@ -113,11 +112,10 @@ def merge_current_turn(
 
     messages: list[HistoryMessageResponse] = []
     for item in stored:
-        # 读时保底修正：表里 streaming 的行，Redis 的 partial 为空（turn_id 是
-        # None）或对不上这一行，说明这一轮实际上已经不在写了（进程中途退出、
-        # 键过期）——展示层降级为 failed，不写进数据库；启动核对
-        # （chat_log.fail_stuck_rounds）会把它们一次标掉。编号对得上的行
-        # 不降级：Redis 里那份状态更新，由下面的合并逻辑照实处理。
+        # 读取路径降级展示：若本地记录状态仍为 streaming，但 Redis 进行中回复缓存为空
+        # 或轮次编号不匹配，说明该轮次已随服务进程异常退出或缓存键过期而中止，展示层将其
+        # 降级标记为 failed（不修改数据库记录；服务重启时由 chat_log.fail_stuck_rounds
+        # 批量清理）。若轮次编号匹配，则保留原状态并由下方逻辑写入最新增量文本。
         stuck = item.status == STREAMING and partial.turn_id != item.turn_id
         row = status_row(item)
         messages.append(
@@ -141,9 +139,9 @@ def merge_current_turn(
         if item.turn_id != partial.turn_id or item.role != "assistant":
             continue
         if not item.waiting:
-            # 这一轮在我们自己的表里已经结束了：表里的是最终状态。
+            # 本地表中该轮次已处于终态，直接以数据库持久化状态为准。
             return messages
-        # 这一轮还在写：Redis 里的半截文字比表里的空位新。
+        # 该轮次仍在流式生成中，使用 Redis 缓存中的最新增量文本与状态覆盖占位记录。
         messages[index] = item.model_copy(
             update={
                 "text": partial.text,
@@ -154,8 +152,8 @@ def merge_current_turn(
         )
         return messages
 
-    # 表里没有这一轮（写进数据库失败，或者这一轮比这张表还早）：
-    # 按原有做法把 Redis 里这一轮接在后面。
+    # 若本地表中尚不存在该轮次记录（例如初始数据库写入失败），
+    # 则将 Redis 缓存中的提问与进行中回复直接追加至消息列表末尾。
     last = messages[-1] if messages else None
     if partial.question is not None and not (
         last is not None

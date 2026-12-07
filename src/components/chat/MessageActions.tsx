@@ -14,17 +14,15 @@ import type {Message} from '../../type/chat.ts';
 import {copyableText} from './message-body.ts';
 
 /**
- * 气泡下方的脚注：常驻矮条，固定预留一小段高度——hover 型按钮出现时布局不跳动。
- * hover 触发区 = 气泡本身 + 脚注区域：调用方把两者放进同一个 .group，
- * hover 型按钮用 group-hover 淡入。
+ * 消息气泡下方的操作与状态脚注栏：固定预留最小高度（min-h-8），避免悬停按钮显隐时引起垂直布局跳动。
+ * 调用方将消息气泡与脚注包裹在同一 .group 容器内，悬停类操作按钮通过 group-hover 与 focus-within 平滑显现。
  *
- * 常驻内容：坏掉的轮次（failed / aborted）的状态提示和重试按钮，始终可见、
- * 不可关闭——坏掉的轮次必须始终留着恢复的入口。
- * hover 区：编辑（只给最后一轮用户提问，第三期）、复制、点赞点踩（第四期，
- * docs/MESSAGE_ACTIONS.md 内容矩阵）。流式输出中的等待气泡（三个点）不加脚注。
+ * 常驻内容：生成失败或已停止轮次（failed / aborted）的状态说明与重试按钮，始终保持可见且不可关闭，为用户提供恢复入口。
+ * 悬停操作行：包含编辑（仅最后一轮用户提问可见）、复制、点赞与点踩（展示规则见 docs/MESSAGE_ACTIONS.md）。
+ * 正在等待首字响应的加载气泡（ThinkingBubble）不挂载此脚注组件。
  *
- * 点赞点踩状态随消息对象从后端 message 表读回并保存在会话消息列表中，切换会话与
- * 刷新页面都不会丢失；已有赞或踩的回答保持脚注操作行可见，不随鼠标移开而隐形。
+ * 点赞与点踩状态持久化于后端 message 表并随会话消息列表加载，切换会话或刷新页面后状态保持不变；
+ * 已提交点赞或点踩的回答常驻显示操作行，不随鼠标移出而隐藏。
  */
 export function MessageActions({
   message,
@@ -46,31 +44,31 @@ export function MessageActions({
   onFeedback,
 }: {
   message: Message;
-  /** 失败的轮次的状态提示文字（i18n replyInterrupted，「消息生成失败」）。 */
+  /** 失败轮次的状态提示文案（对应 i18n replyInterrupted）。 */
   failedText: string;
-  /** 被停的轮次的状态提示文字（i18n replyStopped，「对话已停止」）。 */
+  /** 已中止轮次的状态提示文案（对应 i18n replyStopped）。 */
   stoppedText: string;
   retryLabel: string;
   entering?: boolean;
-  /** 会话有一轮正在进行（pending）：重试按钮一律禁用——服务器同一场会话只跑一轮，再点只会碰到 409。 */
+  /** 当前会话存在进行中的轮次（pending）时禁用重试按钮，因服务端同一会话同一时刻仅允许执行一轮对话。 */
   retryBusy?: boolean;
   onRetry: (turnId: string) => void;
   onAnimationEnd?: () => void;
-  /** 编辑按钮：只出现在最后一轮的用户提问下（docs/MESSAGE_ACTIONS.md 第三期）。 */
+  /** 是否允许展示编辑按钮（仅限最后一轮用户提问，见 docs/MESSAGE_ACTIONS.md）。 */
   canEdit?: boolean;
-  /** 「编辑」popover 的文字（i18n edit）。 */
+  /** 编辑按钮悬停提示与无障碍标签文案（对应 i18n edit）。 */
   editLabel?: string;
   onEdit?: (() => void) | undefined;
-  /** 复制按钮的文字（i18n copy / copied）。 */
+  /** 复制按钮的文案（对应 i18n copy / copied）。 */
   copyLabel: string;
   copiedLabel: string;
-  /** 环境是否允许点赞点踩（流式输出期间调用方给 false）。 */
+  /** 当前状态是否允许点赞与点踩（流式输出期间传入 false）。 */
   canFeedback?: boolean;
-  /** 「点赞」的文字（i18n like）。 */
+  /** 点赞按钮文案（对应 i18n like）。 */
   likeLabel?: string;
-  /** 「点踩」的文字（i18n dislike）。 */
+  /** 点踩按钮文案（对应 i18n dislike）。 */
   dislikeLabel?: string;
-  /** 发送一次点赞/点踩；即时更新与失败回退由上层会话状态处理。 */
+  /** 提交点赞或点踩反馈的回调；乐观更新与失败回滚由上层会话状态管理。 */
   onFeedback?: (turnId: string, feedback: FeedbackValue) => Promise<void>;
 }) {
   const failed = message.failed === true;
@@ -78,11 +76,10 @@ export function MessageActions({
   const feedback: FeedbackValue = message.feedback ?? null;
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
-  // 一次只允许一个进行中的反馈请求：请求期间再点忽略，避免回退互相覆盖。
+  // 同一时间仅允许一个反馈请求处于进行中，请求期间忽略重复点击，避免并发回滚互相覆盖。
   const votingRef = useRef(false);
-  // 重试按钮的本地加载态（P8）：点击立即转圈/禁用，防止连点被 sendingRef
-  // 静默忽略、看着像没点上。正常情况下这条气泡马上被重试流程移除，组件
-  // 自然卸载；引擎没接（比如找不到提问原文直接拒绝）时靠下面的保底还原。
+  // 重试按钮的本地加载状态：点击后立即禁用并展示加载指示器，防止连续点击。
+  // 正常重试流程会随即移除当前旧消息并卸载本组件；若上层引擎未接管请求，则通过下方定时器自动复位按钮状态。
   const [retryClicked, setRetryClicked] = useState(false);
   useEffect(() => {
     if (!retryClicked) {
@@ -103,15 +100,12 @@ export function MessageActions({
     },
     [],
   );
-  // 复制：用户提问（最后一轮和更早轮都有）复制纯文本，助手正常轮复制
-  // message.text 的 Markdown（不序列化 DOM——复制渲染结果会把表格、公式的排版带走），
-  // 但内嵌图片和 echarts 图表整段去掉，只留可见文本（见 message-body.ts 的
-  // copyableText）。失败/被停的轮次不出 hover 区（内容矩阵）。
+  // 复制能力判定：所有轮次的用户提问均复制原始文本；正常完成的助手回答复制过滤掉内嵌图片与
+  // echarts 图表代码块后的 Markdown 可见文本（见 message-body.ts 的 copyableText，不序列化渲染后的 DOM）；
+  // 失败或已停止的助手回答不展示悬停操作区（见 docs/MESSAGE_ACTIONS.md）。
   const canCopy = message.role === 'user' || (!failed && !stopped);
-  // 点赞点踩只在助手气泡、正常轮（failed/aborted 不显示——没答完的回答
-  // 没什么可评价）、且 message.turnId 非空时显示：从上游回填的旧会话消息
-  // 没有我们的轮次编号，映射不到上游的 dataId（responseChatItemId 那条），
-  // 发过去也不会生效——所以不显示按钮。
+  // 点赞与点踩仅在正常完成的助手回答且 message.turnId 存在时展示：失败或已停止的回答不提供评价，
+  // 从上游历史回填的早期消息若缺少本地 turnId，无法映射至上游 responseChatItemId，因此隐藏反馈按钮。
   const showFeedback =
     canFeedback &&
     onFeedback !== undefined &&
@@ -125,14 +119,14 @@ export function MessageActions({
         message.role === 'assistant' ? copyableText(message.text) : message.text,
       );
     } catch {
-      // clipboard 不可用/没权限时静默失败（本部署 https/localhost，正常可用）。
+      // 剪贴板 API 不可用或无权限时静默返回（HTTPS 与 localhost 环境下可正常调用）。
       return;
     }
     setCopied(true);
     if (copyTimer.current !== null) {
       window.clearTimeout(copyTimer.current);
     }
-    // 1.5 秒后还原：icon 和文字都回到「复制」。
+    // 1.5 秒后自动复位复制状态与按钮图标。
     copyTimer.current = window.setTimeout(() => {
       setCopied(false);
     }, 1500);
@@ -141,7 +135,7 @@ export function MessageActions({
     if (onFeedback === undefined || message.turnId === undefined || votingRef.current) {
       return;
     }
-    // 当前激活的再点一次发送 null：取消这条反馈（上游语义「不传就删」）。
+    // 再次点击当前已选中的反馈项时传入 null 以取消评价（对应上游接口清除该条反馈的语义）。
     const request: FeedbackValue = feedback === next ? null : next;
     votingRef.current = true;
     try {
@@ -186,7 +180,7 @@ export function MessageActions({
           </button>
         </div>
       ) : null}
-      {/* hover 区：触发区 = 气泡 + 脚注（调用方的 .group），按钮淡入；已评价的回答常驻显示。 */}
+      {/* 悬停操作行：鼠标悬停于外层 .group（含气泡与脚注）或内部获焦时显现；已有评价的回答常驻显示。 */}
       {showHoverRow ? (
         <div
           className={

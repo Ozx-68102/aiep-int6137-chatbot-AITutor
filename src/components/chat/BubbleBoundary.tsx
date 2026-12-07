@@ -3,16 +3,15 @@ import {Component, type ErrorInfo, type ReactNode} from 'react';
 type BubbleBoundaryState = {failed: boolean};
 
 /**
- * 气泡级的错误边界：Markdown 渲染出错就把这一条降级成纯文本，
- * 不让一个坏气泡拖垮整个聊天页。
+ * 消息气泡级错误边界（Error Boundary）：当单条消息的 Markdown 渲染抛出异常时将其降级为纯文本展示，
+ * 避免单条消息的渲染异常中断整个聊天视图。
  *
- * failed 状态会一直保持：同一实例内不再自动重试。使用处给它一个随轮次有了最终结果
- * 而变化的 key（见 ChatMain）——重挂载时，流式期间的瞬时渲染错误能
- * 拿最终文本再试一次；最终文本仍坏才停留在纯文本降级。
+ * 同一组件实例捕获错误后会保持 failed 状态。调用方（见 ChatMain）传入随轮次结束状态变化的 key，
+ * 使流式传输期间若发生瞬时解析错误，在收到完整文本重新挂载时可重试一次富文本渲染；若最终文本依然抛错则维持纯文本降级。
  */
 export class BubbleBoundary extends Component<
   {
-    /** 降级时要显示的文字。给函数的话只在真出错时才调用——正常渲染不该为它花解析成本。 */
+    /** 纯文本降级时展示的回退文本；传入函数时仅在捕获异常后惰性求值，避免正常渲染路径承担额外的解析开销。 */
     fallbackText: string | (() => string);
     children: ReactNode;
   },

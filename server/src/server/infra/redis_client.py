@@ -1,25 +1,20 @@
-"""共用的 Redis 客户端单例。
+"""进程级共用 Redis 异步客户端单例。
 
-ratelimit 和 reply_store 原来各自养了一份参数完全相同的 _redis() 工厂，
-收拢成这一份。两条原有规则原样保留：
+统一为 ratelimit 与 reply_store 提供连接池与超时配置，遵循以下两项基础约束：
+- 键名空间统一位于 h2botapp-chat: 前缀下：生产环境 Redis ACL 仅授权该前缀，
+  访问其他前缀会触发权限错误，并在业务层异常降级逻辑下导致功能静默失效。
+- 故障快速返回：失败计数限流与进行中回复缓存均属可选增强机制，连接或读写超时
+  须立即返回以触发业务降级，避免阻塞主请求链路。
 
-- 键空间一律挂在 h2botapp-chat: 前缀底下：应用连的 Redis 用户的 ACL 只放行
-  这一个前缀，别的前缀会被拒，而且按「Redis 不通就放行」的降级写法，
-  这种错不会浮出来——功能直接静默失效。
-- Redis 不通时要马上知道：限流和半截文字都是可选的加固，
-  不能让一次请求在它上面等好几秒。
-
-客户端是 redis.asyncio（维护者决定异步化）：命令一律返回协程，调用点
-await，Redis 再慢也不阻塞事件循环。短超时和「不重试」原样带到异步这边：
-socket_connect_timeout / socket_timeout 都是 2 秒，Retry(NoBackoff(), 0)。
-异常仍然出自 redis.exceptions 模块：redis.asyncio 复用同一套异常类
-（RedisError 照旧是基类），调用方 except RedisError 的降级写法不变。
+客户端基于 redis.asyncio 构建，所有 Redis 命令均为协程调用而不阻塞事件循环；
+连接与读写超时均设为 2 秒，且禁用底层自动重试（Retry(NoBackoff(), 0)）。
+异常类复用 redis.exceptions 模块（基类为 RedisError），上层捕获逻辑保持一致。
 """
 
 import logging
 
 from redis.asyncio import Redis
-from redis.asyncio.retry import Retry  # 必须用异步版：同步版在连接失败路径上不做清理
+from redis.asyncio.retry import Retry  # 须导入异步版，同步版在连接失败时不做异步清理
 from redis.backoff import NoBackoff
 
 from server.settings import load_settings
@@ -30,10 +25,10 @@ _client: Redis | None = None
 
 
 def get_redis() -> Redis:
-    """进程级单例：第一次调用时按设置建客户端，之后复用。
+    """获取进程级 Redis 客户端单例：首次调用时按配置初始化，后续复用同一实例。
 
-    构造这一步不建立连接（redis.asyncio 的连接池是惰性连接），所以本函数保持
-    同步、什么上下文都能调；拿到的客户端发命令必须 await。
+    实例化过程采用惰性连接池策略（不立即建立网络连接），因此本函数可保持为
+    同步函数并在任意上下文中调用；执行具体命令时须使用 await。
     """
     global _client
     if _client is not None:
@@ -46,9 +41,8 @@ def get_redis() -> Redis:
         username=settings.redis_user,
         password=settings.redis_password.get_secret_value(),
         decode_responses=True,
-        # Redis 不通时要马上知道：默认的连接重试会让一次失败的写入
-        # 等好几秒，可选的加固不能把正事卡住。异步客户端带同样的短超时，
-        # 慢 Redis 卡的只是 await 它的那一个协程，不再是整个事件循环。
+        # 配置短超时并禁用自动重试：当 Redis 不可达时快速抛出异常进入降级分支，
+        # 避免可选增强操作拖慢请求响应；异步调用仅挂起当前协程而不阻塞事件循环。
         socket_connect_timeout=2.0,
         socket_timeout=2.0,
         retry=Retry(NoBackoff(), 0),
@@ -58,7 +52,7 @@ def get_redis() -> Redis:
 
 
 async def close_redis() -> None:
-    """服务关停时关掉 Redis 客户端：单例建过才关，异常只记一条日志。"""
+    """在服务关停阶段释放已初始化的 Redis 客户端连接池；关闭异常仅记录错误日志。"""
     if _client is None:
         return
     try:

@@ -1,9 +1,4 @@
-"""server.upstream 的公开面：上游客户端相关的名字都从这里导入。
-
-原 server.upstream 模块的导出（set_client、require_client、optional_client、
-shutdown）一个不少；原 server.fastgpt 的公开名字（FastGPT、FastGPTError、
-ChatRecord 等）也从这里导出，导入方只换路径、不换名字。
-"""
+"""server.upstream 公开接口导出：统一暴露上游客户端生命周期管理与响应数据类型。"""
 
 from server.upstream.client import (
     FastGPT,

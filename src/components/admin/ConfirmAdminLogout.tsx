@@ -5,7 +5,7 @@ import {htmlLang, type Locale} from '../../type/locale.ts';
 import {CloseButton} from '../close-button/CloseButton.tsx';
 import {Modal} from '../shell/Modal.tsx';
 
-/** 控制台退出登录的确认，交互照聊天端退出登录的弹窗。 */
+/** 控制台退出登录确认弹窗，交互方式与聊天端退出登录确认弹窗一致。 */
 export function ConfirmAdminLogout({
   locale,
   open,

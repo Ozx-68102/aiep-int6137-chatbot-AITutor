@@ -15,11 +15,10 @@ logger = logging.getLogger("server.routes.status")
 
 @router.get("/api/status")
 async def read_status() -> StatusResponse:
-    """页面用它做常驻提示。只报状态，不带任何内容，也不需要登录。
+    """依赖组件健康状态探针端点：供前端展示服务可用性常驻提示，仅返回组件状态且无需登录鉴权。
 
-    端点改成 async def：store_available 要 await 异步 Redis 客户端，
-    如实报告 Redis 可用性；数据库探针仍是同步的（psycopg），照旧
-    丢进线程里跑，不堵事件循环。
+    Redis 可用性通过异步客户端直接探测（store_available）；
+    PostgreSQL 连通性探测仍为同步查询（psycopg），通过线程池执行以避免阻塞事件循环。
     """
     database_ok = await asyncio.to_thread(_database_available)
     reply_store_ok = await store_available()

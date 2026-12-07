@@ -28,12 +28,12 @@ type BootstrapSessionDeps = {
 };
 
 /**
- * 启动引导：进页面时拉会话列表和用户资料。401 回登录界面；接口服务连不上
- * 按离线启动（登录态还在，只挂「连不上」横幅）；403 带「必须修改密码」
- * 标记时直接进入强制改密拦截；启动途中的其他错误回登录界面并带出错误文案。
+ * 应用启动引导：页面加载时拉取会话列表与用户资料。收到 401 时切换至登录界面；
+ * 无法连接接口服务时按离线模式启动（保留登录态并显示连接异常横幅）；
+ * 收到带 must_change_password 标记的 403 时进入强制修改密码状态；其他异常则退回登录界面并展示错误提示。
  */
 export function useBootstrapSession(deps: BootstrapSessionDeps) {
-  // 异步流程可能跨渲染：依赖放进 ref，镜像在效果里做（渲染期间写 ref 被禁止）。
+  // 异步初始化流程可能跨越多次渲染，通过 useEffect 将最新依赖同步至 ref（避免在渲染期间写入 ref）。
   const depsRef = useRef(deps);
   useEffect(() => {
     depsRef.current = deps;
@@ -80,16 +80,15 @@ export function useBootstrapSession(deps: BootstrapSessionDeps) {
           return;
         }
         setSessions(next);
-        // restore=true：这是登录态恢复（刷新、深链），不是一次新登录——
-        // 自助改密页上刷新留在原页接着改；新登录（openAccount）不传 restore，
-        // 落在密码地址一律归位根路径，不认领（死循环的根治）。
+        // 传入 'restore' 模式表示页面刷新或深链接的登录态恢复：若当前位于自助改密页则保留在原页面；
+        // 全新登录（openAccount）使用默认的 'login' 模式，遇到改密路径会统一重定向至根路径。
         routingRef.current?.claimPath(next, 'restore');
         if (profile) {
           setUsername(profile.username);
           setLocale(profile.locale);
           setAvatarUrl(profile.avatarUrl);
           saveCachedProfile({username: profile.username, locale: profile.locale});
-          // 页面恢复时拿到「必须修改密码」标记：进入拦截。
+          // 页面恢复时同步用户资料中的强制修改密码状态。
           setMustChangePassword(profile.mustChangePassword);
         }
         setAuth('ready');
@@ -107,18 +106,17 @@ export function useBootstrapSession(deps: BootstrapSessionDeps) {
           error.status === 403 &&
           error.code === mustChangePasswordCode
         ) {
-          // 被标了「必须修改密码」的账号刷新页面：会话列表请求被拦成 403，
-          // 但登录态还有效。直接进入强制修改密码的拦截，不回登录界面——改密、
-          // 退出、资料这些入口都在服务器的豁免清单里，拦截期间这些入口照常可用。
+          // 带有强制修改密码标记的账号刷新页面时，会话列表接口会返回 403，但当前受限登录会话依然有效。
+          // 此时直接进入强制修改密码状态而不退回登录界面；修改密码、退出登录与获取资料接口均在服务端豁免列表中，可正常调用。
           setMustChangePassword(true);
           setAuth('ready');
           return;
         }
         if (connectionFailure(error)) {
-          // 接口服务连不上：登录状态还在（cookie 还在），聊天区照常开着，
-          // 只在聊天区上方报一次连不上。用户名字和语言用本地记着的那份。
+          // 无法连接接口服务时保留本地登录态（cookie 仍有效），打开新建对话视图并在上方显示连接异常横幅，
+          // 用户名与界面语言回退使用本地缓存。
           setComposingNew(true);
-          // 离线启动也恢复新对话自己的草稿：刷新不丢。
+          // 离线启动时同样从本地存储恢复新建对话的草稿内容。
           setDraft(readDraft(null));
           serviceRef.current?.markService('unreachable');
           setAuth('ready');

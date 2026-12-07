@@ -1,20 +1,19 @@
 /**
- * 密码强度检测：只是给用户的建议，不拦提交（前端是提示，后端是门槛）。
- * 注册和改密两个表单共用。
+ * 密码强度评估与客户端输入校验模块，由学生端修改密码页与管理员控制台修改密码弹窗共用。
  *
- * 这个文件同时放着两件跟强度无关、但同样要两边共用的事：输入过滤
- *（allowedChars）和提交前的硬门槛（passwordRejected）。它们跟后端的
- * check_password_policy 对齐，聊天侧的改密页和控制台的改密弹窗都用这一份。
+ * 本模块提供三部分能力：
+ * 1. 密码强度评估（passwordStrength）：仅作为交互参考提示，不直接阻止提交；
+ * 2. 输入字符过滤（allowedChars）与提交前客户端前置校验（passwordRejected）：规则与服务端
+ *    check_password_policy 密码策略限制保持一致。
  *
- * 评分用 zxcvbn-ts（Dropbox zxcvbn 的 TypeScript 移植）：像破解工具那样
- * 拿字典（泄露密码榜、词、姓名、拼音）加模式（键盘序、连续、重复、日期、
- * l33t）估猜测次数，score 0–4，映射到我们的四档（0→太弱、1→弱、2→一般、
- * 3 和 4→强）。不按长度分档：6 位的好密码不该被判弱，长而好记的口令该得高分。
+ * 强度评分基于 zxcvbn-ts（Dropbox zxcvbn 的 TypeScript 实现），结合常见弱口令词典、英文与中文词表、
+ * 姓名、拼音及键盘序列、重复字符、日期、字符替换（l33t）等模式估算猜测次数，原始分值 0 至 4 映射为四档
+ * （0 为太弱，1 为弱，2 为一般，3 与 4 为强）。评估按信息熵估算，不单纯按字符长度机械分档。
  *
- * 字典有好几 MB，动态 import 懒加载：打开改密弹窗才开始拉取，不进首屏包。
+ * 评估词典体积较大，采用动态 import 按需加载，仅在进入修改密码视图时异步拉取，不计入首屏构建包。
  *
- * 三条显示规则跟后端硬门槛对齐（后端会拒的，提示不能误导用户）：
- * 不足 6 位、包含用户名、命中弱口令拒绝名单，直接「太弱」。
+ * 为避免前端强度提示与服务端密码策略限制冲突，以下三种服务端必然拒绝的情形直接评为最低档「太弱」：
+ * 长度不足 6 位、包含当前用户名、命中弱口令拒绝名单。
  */
 
 import type {ZxcvbnFactory} from '@zxcvbn-ts/core';
@@ -22,8 +21,8 @@ import type {ZxcvbnFactory} from '@zxcvbn-ts/core';
 export type StrengthScore = 0 | 1 | 2 | 3;
 
 /**
- * 弱口令拒绝名单：命中直接「太弱」，改密页提交前也拿它做硬拦截。
- * 跟 server/src/server/passwords.py 的 _WEAK_PASSWORDS 保持一致，改一处必须改两处。
+ * 弱口令拒绝名单：命中项在强度评估中直接判为最低档，并在表单提交前由客户端前置校验拦截。
+ * 词表需与 server/src/server/passwords.py 中的 _WEAK_PASSWORDS 保持同步。
  */
 const WEAK_PASSWORDS: ReadonlySet<string> = new Set([
   '123456',
@@ -48,44 +47,40 @@ const WEAK_PASSWORDS: ReadonlySet<string> = new Set([
   'iloveyou',
 ]);
 
-/** 是不是命中弱口令拒绝名单（大小写不敏感，跟后端同一套比法）。 */
+/** 判断密码是否命中弱口令拒绝名单（忽略大小写，与服务端校验规则一致）。 */
 export function isWeakPassword(password: string): boolean {
   return WEAK_PASSWORDS.has(password.toLowerCase());
 }
 
 /**
- * 密码框只收英文键盘上打得出来的连续字符（可打印 ASCII，不含空格）：
- * 空格、中文、emoji、全角符号在输入时直接滤掉，不报错。中文多半是粘贴
- * 或输入法误触带进来的，静默丢掉比弹一句红字友好。
- * 后端 check_password_policy 有同一条硬门槛。
+ * 过滤密码框输入，仅保留不含空格的可打印 ASCII 字符（0x21 至 0x7E）：
+ * 空格、中文字符、Emoji 与全角符号在输入阶段直接剔除，避免因输入法未切换或粘贴带入无关字符而频繁报错。
+ * 服务端 check_password_policy 实施相同的字符集密码策略限制。
  *
- * 旧密码框也过滤：数据库里的密码都是经过策略存进去的，不含空格和非 ASCII，
- * 过滤不会把人锁在外面。登录页的密码框才是真不能过滤的那个——它要能
- * 原样对上任何历史密码，所以那边不动。
+ * 修改密码表单中的旧密码框同样应用此过滤：已存储的合规密码均不含空格与非 ASCII 字符；
+ * 登录表单的密码框则不做字符过滤，以便原样匹配各类历史密码。
  */
 export function allowedChars(value: string): string {
   return value.replace(/[^\x21-\x7E]/g, '');
 }
 
-/** 密码最大长度：跟后端 check_password_policy 同一道门槛。 */
+/** 密码最大长度限制，与服务端 check_password_policy 保持一致。 */
 export const MAX_PASSWORD_LENGTH = 128;
 
-/** 客户端硬门槛的拒绝原因；显示文案按语言本地化（auth 域的两个键）。 */
+/** 客户端前置校验未通过的原因标识，对应 auth 国际化域中的本地化错误文案键。 */
 export type PasswordRejection = 'tooShort' | 'tooCommon';
 
 /**
- * 客户端硬门槛，提交前拦截：门槛语义跟后端 check_password_policy 一字不差
- *（分工见 docs/ACCOUNT_MANAGEMENT.md，前端是提示、后端是门槛；能在本地
- * 判定的提前拦掉，省一个来回，后端仍然会再拦一道）。空格和非 ASCII 在输入
- * 时就被 allowedChars 滤掉了，到不了这里；含用户名由后端拦，它的消息经
- * error 原样显示。弱口令拒绝名单就在本文件里，不再写第二份。
+ * 提交前的客户端前置校验：校验条件与服务端 check_password_policy 严格一致
+ * （前后端职责划分见 docs/ACCOUNT_MANAGEMENT.md；本地可判定的不合规输入先行拦截以减少无效请求，
+ * 服务端仍会执行完整校验）。空格与非 ASCII 字符已在输入时由 allowedChars 剔除；
+ * 密码包含用户名的规则统一交由服务端校验并返回提示。
  *
- * 最小长度按账号角色分：学生（chat）6 位，管理员（admin）8 位，跟后端
- * min_length_for_role 同一道门槛，由调用方传进来。
+ * 最小长度按账号角色区分：学生账号（chat）为 6 位，管理员账号（admin）为 8 位，
+ * 与服务端 min_length_for_role 一致，由调用方传入。
  *
- * 返回的是拒绝原因，不是现成文案：文案在 i18n 的 auth 域里三语齐
- *（passwordTooShort / passwordTooCommon），简中文案仍与后端拒绝消息
- * 逐字一致，{min}/{max} 占位符由 format 填。
+ * 函数返回结构化的拒绝原因标识，由调用方读取 i18n auth 域的三语词条
+ * （passwordTooShort / passwordTooCommon）并通过 format 填入 {min} 与 {max} 参数。
  */
 export function passwordRejected(password: string, minLength: number): PasswordRejection | null {
   if (password.length < minLength || password.length > MAX_PASSWORD_LENGTH) {
@@ -98,11 +93,10 @@ export function passwordRejected(password: string, minLength: number): PasswordR
 }
 
 /**
- * 拼音常见密码的小字典，补官方字典的盲区：language-zh 的词条是带声调的
- * 拼音（wǒ、nǐ），匹配不上用户实际输入的无声调连写——实测不加这份的话
- * woaini1314 会被评成「强」。按常见程度排，越靠前猜测数越低。
- * 词条来源：中文网站泄露密码榜的常见项、密码研究的拼音词表
- * （woaini/mima/baobei/haha 这类）、这个年龄段小孩爱用的词。
+ * 常见无声调拼音密码补充词表，用于弥补官方 language-zh 词典仅收录带声调拼音（如 wǒ、nǐ）
+ * 而无法匹配实际无声调连写输入的局限（例如未补充时 woaini1314 会被高估为高强度）。
+ * 词条按常见程度由高到低排列，越靠前估算的猜测次数越低；选词涵盖常见中文弱口令统计、
+ * 拼音密码研究词表（如 woaini、mima、baobei、haha）及学生群体常用拼音组合。
  */
 const PINYIN_COMMON = [
   'woaini',
@@ -191,7 +185,7 @@ const PINYIN_COMMON = [
 let checker: ZxcvbnFactory | null = null;
 let loading: Promise<void> | null = null;
 
-/** 加载字典、建检查器。幂等：并发和重复调用共享同一次加载。 */
+/** 异步加载词典并初始化评估器实例。具有幂等性，并发或重复调用共用同一加载 Promise。 */
 export function loadPasswordStrength(): Promise<void> {
   if (!loading) {
     loading = (async () => {
@@ -212,7 +206,7 @@ export function loadPasswordStrength(): Promise<void> {
           graphs: common.adjacencyGraphs,
         });
       } catch (error) {
-        // 加载失败（比如切包瞬间网络断了）就把状态还原，下次打开弹窗再试。
+        // 动态分包加载期间若发生网络中断等错误，重置 loading 状态以便下次挂载时重试。
         loading = null;
         throw error;
       }
@@ -221,20 +215,20 @@ export function loadPasswordStrength(): Promise<void> {
   return loading;
 }
 
-/** 字典好了没有。组件拿它做初始状态：第二次打开弹窗不用再等加载。 */
+/** 返回评估器词典是否已加载就绪，供组件作为初始状态读取，避免已加载后再次等待。 */
 export function passwordStrengthReady(): boolean {
   return checker !== null;
 }
 
 /**
- * 给一个密码打分。字典还没加载完返回 null（组件先不画表，加载完再画）。
- * 用户名同时传给 zxcvbn 的 userInputs：含用户名的密码猜测数会大降。
+ * 计算密码强度档位（0 至 3）；词典尚未加载完成且未命中基础拒绝规则时返回 null。
+ * 用户名会一并传入 zxcvbn 的 userInputs，使包含用户名的密码片段降低得分。
  */
 export function passwordStrength(password: string, username: string | null): StrengthScore | null {
   if (password === '') {
     return 0;
   }
-  // 后端硬门槛之下，直接「太弱」：不用等字典，也不能让字典把它抬上去。
+  // 未满足服务端密码策略限制的输入直接返回最低档 0，无需等待词典加载，避免评分高于实际可用性。
   if (password.length < 6) {
     return 0;
   }

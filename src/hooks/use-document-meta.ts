@@ -2,16 +2,14 @@ import {useEffect} from 'react';
 import {htmlLang, type Locale} from '../type/locale.ts';
 
 const appTitle = 'H^2 Bot';
-// 会话标题是学生随手输入的，可能很长：标签页标题截短，避免超出标签宽度。
+// 用户输入的会话标题长度不一，在写入标签页标题前按上限截断。
 const maxPageTitleLength = 30;
 
 /**
- * 文档元信息的统一入口（O8）：<html> 的 lang 属性和标签页标题两件事，
- * 原先在 ChatApp 和 AdminConsole 里各有一份同款效果，收拢到这一个钩子。
+ * 统一同步文档元信息：更新 <html> 元素的 lang 属性与浏览器标签页标题。
  *
- * 标题规则（N11）：pageTitle 有值就是「{pageTitle} - H^2 Bot」（过长的
- * 标题先截断）；不传或为空就只是「H^2 Bot」。document.title 是纯文本
- * 赋值，会话标题再离谱也没有注入风险。
+ * 标签页标题规则：当 pageTitle 非空时格式化为「{pageTitle} - H^2 Bot」（超出长度上限时先行截断），
+ * 未传入或为空白字符串时显示为「H^2 Bot」。document.title 为纯文本赋值，不存在脚本注入风险。
  */
 export function useDocumentMeta(locale: Locale, pageTitle?: string | null): void {
   useEffect(() => {

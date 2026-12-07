@@ -18,7 +18,7 @@ export function LanguageMenu({
   const menuRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
-  // 之前是否打开过：关闭时据此决定要不要把焦点还给触发按钮，首次挂载不误触。
+  // 记录菜单先前是否处于展开状态，关闭时据此判断是否需要将焦点移回触发按钮，避免首次挂载时误触发。
   const wasOpenRef = useRef(false);
 
   function menuItems(): HTMLButtonElement[] {
@@ -54,8 +54,8 @@ export function LanguageMenu({
     };
   }, [open]);
 
-  // 打开即把焦点挪进菜单（优先落在当前语言上），关闭把焦点还给触发按钮——
-  // role="menu" 的语义向读屏用户承诺了这些行为。
+  // 符合 ARIA role="menu" 的键盘无障碍约定：展开菜单时将焦点移入菜单项（优先聚焦当前选中语言），
+  // 收起菜单时将焦点移回触发按钮。
   useEffect(() => {
     if (open) {
       wasOpenRef.current = true;
@@ -71,9 +71,8 @@ export function LanguageMenu({
       return;
     }
     wasOpenRef.current = false;
-    // 浮层转入 inert 时浏览器会把焦点丢回 body：只在那时（或焦点还留在
-    // 菜单里时）接管。点外部按钮关闭的场景，焦点已经落在点击目标上，
-    // 不抢回来。
+    // 浮层设为 inert 时浏览器可能将焦点重置回 body：仅在焦点落回 body 或仍停留在菜单内部时
+    // 将焦点移回触发按钮；若因点击外部其他控件而关闭，焦点已落在新目标上，不主动转移焦点。
     const active = document.activeElement;
     if (
       active === null ||
@@ -84,8 +83,7 @@ export function LanguageMenu({
     }
   }, [open]);
 
-  // 方向键导航：上/下循环移动，Home/End 跳首尾。type-ahead 不做：一共
-  // 只有三个选项，方向键循环已经够用。
+  // 方向键导航：上下键循环切换选项，Home/End 跳转首尾项；选项仅有三项，无需实现首字母快速跳转。
   function onPopupKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     const items = menuItems();
     if (items.length === 0) {

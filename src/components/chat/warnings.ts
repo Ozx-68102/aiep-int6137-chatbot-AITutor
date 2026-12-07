@@ -3,11 +3,10 @@ import type {Messages} from '../../i18n/index.ts';
 import type {WarningItem} from './WarningBox.tsx';
 
 /**
- * 会话失效警示条的文案（2026-11 维护者决定统一）：凭证被注销的原因不进
- * 横幅——expired、password_changed、admin_reset 一律「会话已过期，请重新
- * 登录」；「为什么被强制下线」的解释归强制改密页的横幅（被重置的账号重新登录就
- * 会撞见它，那里说「这个账号的密码是别人设置的」）。disabled 是终态，保留
- * 自己的文案；unknown 退回服务器推来的 message（缺失再退会话过期）。
+ * 生成会话失效常驻警示横幅的提示文案：expired、password_changed 与 admin_reset 三种原因
+ * 统一展示本地化的「会话已过期，请重新登录」文案（被管理员重置密码的账号重新登录后会进入强制修改密码拦截页，
+ * 由该页顶部横幅提示初始或临时密码需先修改）。账号停用（disabled）为终态，展示独立的停用提示；
+ * unknown 优先使用服务端推送的 message，缺失时回退为会话过期提示。
  */
 export function sessionInvalidText(invalid: SessionInvalid, text: Messages): string {
   switch (invalid.reason) {
@@ -24,9 +23,8 @@ export function sessionInvalidText(invalid: SessionInvalid, text: Messages): str
 }
 
 /**
- * 组装输入区分隔线上方警示框的条目列表（聊天滚动区与输入区之间的流内节点）：
- * 会话失效常驻条、服务状态、操作出错、单场会话的可关提示。
- * onRelogin / onDismissSessionWarning 由调用方给（警示条上的按钮动作）。
+ * 组装底部输入区分隔线上方的警示横幅列表（位于聊天滚动区与输入区之间的文档流内）：
+ * 按优先级依次排列会话失效常驻提示、服务状态提示、全局操作错误提示及当前会话的可关闭提示。
  */
 export function warningsFor({
   sessionInvalid,
@@ -41,9 +39,9 @@ export function warningsFor({
   sessionInvalid: SessionInvalid | null;
   serviceNotice: string | null;
   notice: string | null;
-  /** 单场会话的可关提示（engine.sessionWarning）：带所属会话 id。 */
+  /** 绑定于特定会话的可关闭提示（来自 engine.sessionWarning），携带所属 sessionId。 */
   sessionWarning: {sessionId: string; text: string} | null;
-  /** 当前打开的会话 id（active?.id）：提示只在自己的会话里显示。 */
+  /** 当前激活会话的 id（active?.id），用于过滤仅属于当前会话的提示。 */
   activeId: string | undefined;
   text: Messages;
   onRelogin: () => void;
@@ -51,10 +49,9 @@ export function warningsFor({
 }): WarningItem[] {
   const warnings: WarningItem[] = [];
   if (sessionInvalid !== null) {
-    // 会话失效的常驻警示条，不可关闭：disabled 用红色出错语气（终态，登录也
-    // 没用，不给按钮）；其余原因（含推送来的密码已修改、被管理员重置）都是
-    // 琥珀的「有状况」语气，可以就地重新登录，文案统一「会话已过期」（见
-    // sessionInvalidText）。白底黑字，语义色只在图标上（docs/UI_WARNINGS.md）。
+    // 会话失效常驻提示（不可关闭）：disabled 为终态，使用 error 级别且不展示重新登录按钮；
+    // 其余失效原因均使用 warning 级别并提供当前页「重新登录」操作按钮。
+    // 样式遵循 docs/UI_WARNINGS.md，采用白底深色字，语义色仅体现在图标上。
     const terminal = sessionInvalid.reason === 'disabled';
     warnings.push({
       id: 'session-invalid',

@@ -1,7 +1,7 @@
-"""对话路由：/api/chat 端点与重发清理。
+"""对话流式路由：提供 /api/chat 端点与重试前序轮次清理。
 
-从 app.py 抽出：流式中继本体住在 server.streaming，本模块只做请求编排
-（鉴权、重复请求、409、轮次开始前被停、任务登记与 SSE 响应）。
+流式中继实现位于 server.streaming，本模块负责请求入口编排
+（会话鉴权、幂等去重、并发互斥抢占、前置中止判断、后台中继任务注册及 SSE 响应返回）。
 """
 
 import asyncio
@@ -46,12 +46,12 @@ async def _clear_failed_turn(
     turn_id: UUID,
     fastgpt: FastGPT,
 ) -> None:
-    """删掉上一轮留下的记录。
+    """清理被重试的上一轮在本地数据库与上游历史中留下的消息记录。
 
-    重发的是同一句提问，上游会再记一遍。不删的话，历史里就有两遍问答。
-    上游同一轮的提问和回答共用我们给的本轮编号：答完的、半途被停的、
-    报错留下空回答的，按编号删一次都能清干净，也碰不到别的轮次。
-    我们自己那一份也要一起删：不然页面上会看见两遍。
+    重试发送会再次提交相同提问，若不预先删除上一轮记录，会话历史中将出现重复问答。
+    上游同一轮次的提问与回复共享本服务传入的轮次编号（responseChatItemId），无论上一轮
+    处于已完成、中途停止或异常失败状态，按该编号执行一次删除即可清理干净且不影响其他轮次；
+    本地 message 表中的对应记录同步删除。
     """
     await asyncio.to_thread(chat_log.delete_round, chat_id, turn_id)
 
@@ -68,11 +68,10 @@ async def chat(
 ) -> Response:
     started = time.monotonic()
     turn_id = str(body.turn_id)
-    # 从这里起这一轮的日志行都带着轮次编号：asyncio 建任务会拷贝上下文，
-    # 中继和写进数据库收尾那些后台任务自动继承。
+    # 绑定当前请求的轮次编号至日志上下文；asyncio 创建后台任务时自动复制上下文，
+    # 使流式中继与数据库持久化收尾任务输出的日志自动携带该 turn_id。
     set_turn_context(turn_id)
-    # INFO 只留元数据；完整请求体降到 DEBUG（debug 开关打开才写，
-    # 见 settings.py）。请求体里没有登录 cookie。
+    # INFO 仅记录脱敏元数据；完整请求 JSON 仅在 DEBUG=1 时输出（请求体不含 cookie）。
     logger.info(
         "对话请求 chat_id=%s turn_id=%s retry_of=%s message_len=%d",
         body.chat_id,
@@ -83,12 +82,11 @@ async def chat(
     logger.debug("对话请求全文 %s", body.model_dump_json(by_alias=True))
 
     account_id = await asyncio.to_thread(authorize_session, body.chat_id, login_cookie)
-    # 配置检查放在鉴权之后：未登录的请求一律 401，不能靠收到没收到 500
-    # 探出上游配置坏没坏。
+    # 上游配置校验置于会话鉴权之后：未登录请求统一返回 401，不因 500 暴露配置状态。
     fastgpt = require_client()
 
-    # 同一个请求又来了（重复点击、页面重发）：这一轮已经登记过了，
-    # 不能再开一轮，不然上游会生成两遍。
+    # 幂等去重（重复点击或重发同一 turn_id）：若该轮次已登记，不可重复向上游发起生成；
+    # 若该轮次仍在生成中则返回 409，已结束则返回空 SSE 流供前端读取持久化状态。
     if await current_turn_id(body.chat_id) == turn_id:
         if await round_in_flight(body.chat_id):
             raise HTTPException(status.HTTP_409_CONFLICT, _ROUND_BUSY)
@@ -97,24 +95,19 @@ async def chat(
             empty_sse(), media_type="text/event-stream", headers=SSE_HEADERS
         )
 
-    # 同一场会话同时只跑一轮。「查有没有一轮在写＋登记这一轮」合成
-    # claim_round 一个原子动作：原来先 round_in_flight 查、后 begin_reply
-    # 登记，两步之间存在间隙——两个不同编号的请求同时到，能都通过检查、
-    # 都去登记，同一场会话开出两轮（上游多出一轮、半截文字交错写）。
-    # 抢不到就是有一轮在写，照旧 409。状态键说在写、轮次登记却缺失的
-    # 残留由 claim_round 自己补查裁决（编号键 SET … NX），裁决输了的
-    # 请求同样走这个 409。Redis 不通时抢占降级放行
-    # （见 claim_round 的注释）。
+    # 单会话并发互斥控制：通过 claim_round 单步原子完成活跃轮次检查与新轮次状态登记，
+    # 消除先读后写两步操作间的竞态窗口，防止同一会话同时启动两个不同编号的生成轮次。
+    # 若抢占失败（已有活跃轮次，或在残留状态自愈裁决中未赢得本轮）则返回 HTTP 409；
+    # Redis 不可用时按 claim_round 的可用性策略降级放行。
     if not await claim_round(body.chat_id, turn_id, body.message):
         raise HTTPException(status.HTTP_409_CONFLICT, _ROUND_BUSY)
 
     if await stop_requested(body.chat_id, turn_id):
-        # 用户在对话请求到达之前就按了停止：这一轮不开。
-        # 提问照样登记，刷新以后还能看到「问了什么、这一轮被停了」——
-        # 登记已经由 claim_round 做好（它就是原来 begin_reply 的活），
-        # 这里只把状态写成 aborted。先抢占再查停止：忙（409）仍然压过
-        # 停，优先级和原来一致；被停这条路也不再自己写登记，不会把
-        # 并发抢到的新轮登记覆盖掉。
+        # 停止请求先于对话请求到达服务端：不再向上游发起生成。
+        # claim_round 已完成 Redis 轮次元数据登记，此处将 Redis 状态更新为 aborted，
+        # 并在本地库中记录一条无回复的已中止轮次，确保刷新后仍保留提问记录与中止状态。
+        # 先执行 claim_round 再检查停止标记，保证会话繁忙（409）优先级高于中止判定，
+        # 且不会覆盖其他并发轮次的登记。
         await mark_aborted(body.chat_id)
         written = await asyncio.to_thread(
             record_stopped_round, body.chat_id, body.turn_id, body.message
@@ -133,31 +126,27 @@ async def chat(
             progress_events=0,
             done_status=ABORTED,
         )
-        # 结局随流明说：被停在这一轮开起来之前，done 帧照样发。
+        # 轮次在请求上游前已被中止，仍在 SSE 流中下发 status=aborted 的 done 事件帧。
         done = done_chunk(turn_id, ABORTED, "stop", 0)
         return StreamingResponse(
             empty_sse(done), media_type="text/event-stream", headers=SSE_HEADERS
         )
 
-    # 重发：把上一轮在上游留下的记录删掉，历史里才不会出现两遍问答。
-    #
-    # 这一步删除发生在 relay_turn 里等叫停完成之前，不压响应头。安全：
-    # 删记录碰不到停止标记；必须守住的时序（新轮调上游之前叫停已完成）
-    # 由 relay_turn 里的等待保证。上一轮还被上游写着也删得掉：上游开跑
-    # 前就把这一轮的两条记录建好了，收尾时只更新内容、不清删除标记
-    # （v4.17.4 源码 saveChat.ts 的 finalizeChatRound）。
+    # 重试发送清理：删除被重试轮次在本地与上游的历史记录，避免会话中出现重复问答。
+    # 该清理在返回响应头前执行，而等待上一轮上游停止完成则置于 relay_turn 内执行：
+    # 删除历史记录不影响停止标记，发起上游新请求前的时序约束由 relay_turn 保证。
+    # 即便上一轮在上游尚未完全收尾也可安全执行软删除：FastGPT v4.17.4 在轮次启动前
+    # 即已创建记录，收尾阶段（finalizeChatRound）仅更新正文而不重置已写入的删除标记。
     if body.retry_of is not None:
         try:
             await _clear_failed_turn(body.chat_id, body.retry_of, fastgpt)
         except BaseException:
-            # 删记录半路出错了（数据库读写在线程里，可能抛）：把刚抢下
-            # 的这一轮退掉，别留下「登记了在写、任务却没建」的假占用，
-            # 不然这场会话要空等到轮次键 TTL 到期才能再发问。
+            # 历史记录清理过程中发生异常时，回滚刚在 Redis 中抢占登记的轮次状态，
+            # 避免遗留无后台任务执行的虚假占用状态导致该会话在 TTL 到期前持续返回 409。
             await discard_reply(body.chat_id)
             raise
 
-    # 这一轮在 claim_round 抢占成功时就登记完了（状态、半截文字、
-    # 轮次键一步写好）：页面断流之后靠它知道请求有没有生效。
+    # 轮次状态与进行中回复缓存已在 claim_round 抢占成功时初始化，供断流后恢复状态。
     relay = Relay()
     relay.account_id = account_id
     relay.turn_id = turn_id
@@ -166,9 +155,9 @@ async def chat(
     )
     running.setdefault(body.chat_id, set()).add(task)
     task.add_done_callback(lambda finished: forget(body.chat_id, finished))
-    # 先把响应头发出去，页面的等待气泡立刻就转起来——等叫停完成在
-    # relay_turn 里做，不压响应头。上游出问题时流会直接结束（没有
-    # [DONE]），页面据此判断这一轮没写完。
+    # 立即返回 SSE 响应头，使前端可即时展示等待状态；等待上一轮上游生成锁释放的耗时操作
+    # 放在 relay_turn 后台任务内执行，不阻塞响应头下发。上游异常中断时流不发 [DONE] 帧，
+    # 并通过 done 事件帧通知前端。
     return StreamingResponse(
         sse_stream(relay), media_type="text/event-stream", headers=SSE_HEADERS
     )

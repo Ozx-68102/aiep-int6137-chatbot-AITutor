@@ -1,30 +1,28 @@
 #!/usr/bin/env bash
-# 提交前检查：格式 + 代码规范，前端后端一起查，全部只查不改文件。
+# 提交前静态检查：统一执行前后端格式、代码规范与类型检查，所有步骤均为只读检查，不修改工作区文件。
 #
-# 查什么（就是 scripts/check-all.sh 那四步，单一出处，钩子不另拼一套）：
-#   前端：oxlint（规范）、oxfmt --check（格式）、tsc --noEmit（类型）
-#   后端：ruff check（规范）、ruff format --check（格式）
+# 检查范围（直接复用 scripts/check-all.sh 的四个步骤，保持单一配置来源）：
+#   前端：oxlint（代码规范）、oxfmt --check（代码格式）、tsc --noEmit（类型检查）
+#   后端：ruff check（代码规范）、ruff format --check（代码格式）、basedpyright（类型检查）
 #
-# 为什么这些能进钩子、构建不能：钩子每次提交都要跑，必须快。oxlint、oxfmt、
-# ruff 都是 Rust 写的，秒级；tsc 用的是 TypeScript 7 的原生编译器，全量类型
-# 检查在这个项目上只要几秒（AGENTS.md 的「验收」一节：含 tsc 的构建"几秒就完"），
-# 所以带上。若将来项目变大、tsc 慢到影响提交体验，把 [3/4] 那步从
-# scripts/check-all.sh 挪回 CI 独占即可，其余步骤不动。
-# 构建（pnpm build）不在钩子里跑，留给 CI（.github/workflows/ci.yml）。
+# 钩子耗时与边界说明：提交钩子在每次 git commit 时触发，需控制执行耗时。
+# oxlint、oxfmt 与 ruff 均为原生编译工具，耗时在秒级；TypeScript 7 原生编译器与
+# basedpyright 在当前项目规模下亦可在数秒内完成全量类型检查。
+# 前端打包构建（pnpm build）不在本地提交钩子中执行，统一由 CI（.github/workflows/ci.yml）验证。
 #
-# 怎么启用：新克隆的仓库在根目录执行一次
+# 启用方式：克隆仓库后在根目录执行一次
 #   bash scripts/setup-hooks.sh
-# 它会把 core.hooksPath 指到 .githooks/ 并给这里的所有钩子加执行权限，
-# 本文件不用单独装。已经启用过的仓库拉下新代码后也是自动生效的。
+# 该脚本将 git 的 core.hooksPath 指向 .githooks/ 并为所有钩子脚本赋予可执行权限。
+# 已配置过的本地仓库在拉取更新后自动生效，无需重复安装。
 #
-# 紧急跳过：git commit --no-verify
-# 跳过意味着这些检查一步都没跑。CI 和后面接手的人还是会碰到同样的问题，
-# 跳过的后果自负；跳完记得尽快补跑 bash scripts/check-all.sh。
+# 临时跳过方式：git commit --no-verify
+# 使用该参数将跳过本地提交前检查，但远端 CI 仍会执行相同检查；
+# 临时跳过后应在本地补充执行 bash scripts/check-all.sh 完成验证。
 
 set -euo pipefail
 
-# 钩子由 git 在仓库根目录调用；这里再显式回到根目录，
-# 保证手动执行 bash .githooks/pre-commit 调试时行为一致。
+# Git 在仓库根目录调用钩子；此处显式切换至仓库根目录，
+# 确保手动执行 bash .githooks/pre-commit 调试时工作目录一致。
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 

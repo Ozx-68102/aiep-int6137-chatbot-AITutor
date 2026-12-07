@@ -1,6 +1,6 @@
 import type {Locale} from './locale.ts';
 
-/** 一轮的好坏反馈：good=点赞，bad=点踩，null=未评价或取消之前的反馈。 */
+/** 回复评价状态：good 表示点赞，bad 表示点踩，null 表示未评价或已取消评价。 */
 export type FeedbackValue = 'good' | 'bad' | null;
 
 export type Message = {
@@ -9,13 +9,13 @@ export type Message = {
   text: string;
   locale?: Locale;
   waiting?: boolean;
-  /** 这一轮写到一半断了。气泡下方的脚注显示「消息生成失败」和重试按钮。 */
+  /** 当前轮次回复生成失败，气泡下方脚注展示「消息生成失败」及重试按钮。 */
   failed?: boolean;
-  /** 这一轮被用户按了停止。气泡下方的脚注显示「对话已停止」和重试按钮。 */
+  /** 当前轮次被用户主动停止，气泡下方脚注展示「对话已停止」及重试按钮。 */
   aborted?: boolean;
-  /** 这一轮的编号。同一轮的提问和回答共用一个。 */
+  /** 对话轮次唯一标识，同一轮次的用户提问与助手回复共用同一 turnId。 */
   turnId?: string | undefined;
-  /** 这一轮回答的点赞/点踩。 */
+  /** 当前轮次助手回复的点赞或点踩反馈状态。 */
   feedback?: FeedbackValue | undefined;
 };
 

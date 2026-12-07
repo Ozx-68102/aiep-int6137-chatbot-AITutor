@@ -1,22 +1,20 @@
 /**
- * 最小的具名占位插值：把文案里的 {name} 换成 params 里对应的值。
- * 不引第三方库——这个规模用不上 i18next/formatjs，真到需要复数规则的
- * 时候再点名引入不迟。
+ * 具名占位符插值工具：将文案模板中的 {name} 替换为 params 中对应键的值。
+ * 当前词条仅需简单参数替换，无需引入 i18next 或 FormatJS 等第三方国际化库。
  *
- * 用法：
- *   // 词条（auth 域）：passwordTooShort: '密码长度要在 {min} 到 {max} 之间'
+ * 用法示例：
+ *   // 词条（auth 域）：passwordTooShort: '密码长度须为 {min} 至 {max} 个字符'
  *   format(text.passwordTooShort, {min: 6, max: 128})
- *   // → '密码长度要在 6 到 128 之间'
+ *   // → '密码长度须为 6 至 128 个字符'
  *
- * params 里没给的占位符原样留着（不报错、也不会替换成 'undefined'）。
- * 不带占位符的词条是普通字符串，直接用，不必经过这里。
+ * params 中未提供的占位符保持原样输出，不抛出异常也不替换为 'undefined'。
+ * 不含占位符的词条可直接使用原始字符串，无需调用此函数。
  */
 
 /**
- * 提取模板串里 {xxx} 占位符的名字，用来约束 params 的键：模板是字符串
- * 字面量时（比如 format('…{min}…', …)），参数键写错或缺键都是编译错误，
- * 编辑器也能补全；词条值的类型是普通 string 时提取不出名字，params
- * 退化成宽松的 Record<string, string | number>，照常可用。
+ * 提取模板字符串中 {xxx} 占位符的名称以约束 params 的键名：当模板为字符串字面量时
+ * （例如 format('…{min}…', …)），参数键名拼写错误或缺失均会触发编译错误，并提供自动补全；
+ * 当模板类型为宽泛的 string 时，params 退化为 Record<string, string | number>。
  */
 type Placeholder<T extends string> = T extends `${string}{${infer Name}}${infer Rest}`
   ? Name | Placeholder<Rest>

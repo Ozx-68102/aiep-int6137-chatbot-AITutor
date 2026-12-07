@@ -3,8 +3,7 @@ import {reportChartIssue} from './chart-debug.ts';
 
 type EchartsModule = typeof import('./echarts-setup.ts');
 
-// 模块级单例：echarts 的 chunk 最多加载一次，第一张图表渲染时才触发。加载失败把单例
-// 放回 null，下一张图表再试。
+// 模块级加载单例：ECharts 动态分包仅在首次渲染图表时按需加载一次；若加载失败则重置为 null，允许后续图表重试。
 let echartsPromise: Promise<EchartsModule> | null = null;
 
 function loadEcharts(): Promise<EchartsModule> {
@@ -18,10 +17,10 @@ function loadEcharts(): Promise<EchartsModule> {
 }
 
 /**
- * 一张 ECharts 图表。配置已经在 chart-config.ts 里校验过，这里只负责画。
+ * 单张 ECharts 图表渲染组件：接收已通过 chart-config.ts 校验的配置对象并挂载 SVG 图表。
  *
- * 初始化或 setOption 抛错时不让整条回答崩溃：显示一行提示，原因走 reportChartIssue
- * 输出到控制台（debug 开关见 chart-debug.ts）。
+ * 若实例初始化或 setOption 抛出异常，组件就地降级为不可用提示文案，并通过 reportChartIssue
+ * 向控制台输出诊断信息（调试级别开关见 chart-debug.ts），不影响整条消息其余内容的展示。
  */
 export function EChartView({
   chartKey,
@@ -30,13 +29,13 @@ export function EChartView({
   unavailableLabel,
   onReady,
 }: {
-  /** 这张图在消息里的唯一标识，用来给控制台输出去重。 */
+  /** 图表在所属消息内的唯一标识，用于控制台诊断日志去重。 */
   chartKey: string;
   option: Record<string, unknown>;
-  /** 读屏描述，可能为空（此时由调用方给的替代文字顶上）。 */
+  /** 屏幕阅读器无障碍描述文本（配置中未提供时由调用方传入默认替代文本）。 */
   label: string;
   unavailableLabel: string;
-  /** 图画出来、高度确定之后：滚动容器贴底时靠它继续跟随。 */
+  /** 图表完成初次渲染且尺寸确定后的回调，用于通知处于底部的滚动容器同步跟随。 */
   onReady?: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -60,7 +59,7 @@ export function EChartView({
         }
         try {
           const chart = echarts.init(host, undefined, {renderer: 'svg'});
-          // 窗口或气泡宽度变了跟着缩放。
+          // 监听容器尺寸变化并自适应缩放图表。
           const observer = new ResizeObserver(() => {
             chart.resize();
           });

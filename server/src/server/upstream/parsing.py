@@ -1,7 +1,7 @@
-"""解析上游的响应：SSE 流的数据行和 JSON 壳的校验，都是模块级纯函数。
+"""上游响应解析与数据结构定义：包含 SSE 数据行解析、JSON 响应外层状态校验等纯函数。
 
-解析产出的公开类型（FastGPTError、ProgressEvent、ChatRecord 等）也定义在
-这里：这个模块不依赖包内其他模块，是 upstream 包的最底层。
+上游模块对外暴露的类型（FastGPTError、ProgressEvent、ChatRecord 等）统一定义在此处；
+本模块不依赖包内其他子模块，作为 upstream 包的基础层。
 """
 
 import json
@@ -11,25 +11,22 @@ from typing import Literal
 
 import httpx2
 
-# 日志器名沿用拆分前的 "server.fastgpt"：日志格式里带 %(name)s，
-# 换名字会改变日志文件的文字。
+# 保持统一的日志器名称 "server.fastgpt"，与日志输出格式中的 %(name)s 字段约定一致。
 logger = logging.getLogger("server.fastgpt")
 
 
-# snippet 截断到这个长度：错误正文可能整页 HTML，日志装不下。
+# 错误正文摘要截断上限，防止上游返回完整 HTML 错误页导致异常消息过长。
 _SNIPPET_LIMIT = 200
 
 
 class FastGPTError(Exception):
-    """上游调用失败。带上信息，让接到它的那行日志自己就能说清出了什么事。
+    """上游 FastGPT 接口调用异常，携带上下文元数据以便捕获方直接输出完整的单行错误日志。
 
-    - step：哪一步失败，取 FastGPT 类里的方法名（"events"、"records"、
-      "feedback"、"delete_round"、"delete_history"）。
-    - upstream_status：上游回的 HTTP 状态码；连不上、请求没发出去时是 None。
-    - snippet：上游错误正文的开头一小段（截到 200 字符）。只放错误正文：
-      请求头里带着 API key，绝不进异常文本；records 的成功正文带学生数据，
-      所以解析类的失败只带 step、不带 snippet（细节在 raise 之前的
-      logger.error 行里）。
+    - step：触发异常的步骤名（"events"、"records"、"feedback"、"delete_round" 等）。
+    - upstream_status：上游返回的 HTTP 状态码；网络不可达或请求未发出时为 None。
+    - snippet：上游错误正文前 200 字符单行摘要。仅在 HTTP 非 200 或显式错误帧时附带：
+      请求头中的 API 密钥绝不写入异常；records 等 HTTP 200 响应正文包含学生对话数据，
+      因此在响应结构解析失败时仅记录 step 而不附带 snippet。
     """
 
     def __init__(
@@ -54,12 +51,12 @@ STREAM_DONE = StreamDone()
 
 @dataclass(frozen=True)
 class ProgressEvent:
-    """detail:true 时的工作流节点状态（flowNodeStatus 事件）。
+    """开启 detail:true 时上游推送的工作流节点运行状态事件（flowNodeStatus）。
 
-    载荷只有 name 和 status 两个字符串字段，原样转发给页面当进度帧。
-    节点输出明细（flowNodeResponse）和工作流变量（updateVariables）
-    带学生数据，不当成这个类型解析，也一个字不外发（依据见
-    docs/CHAT_STREAM_PROTOCOL.md「上游整块返回答案」一节）。
+    载荷仅包含 name 与 status 两个字符串字段，供中继层构造进度帧透传至前端。
+    包含学生对话数据的节点输出详情（flowNodeResponse）与工作流变量（updateVariables）
+    不会解析为本类型，亦绝不向下游转发（详见 docs/CHAT_STREAM_PROTOCOL.md
+    「上游整块返回答案」一节）。
     """
 
     name: str
@@ -80,7 +77,7 @@ class ChatRecordPage:
 
 
 def _snippet(text: str | None) -> str | None:
-    """响应正文取开头一小段：压掉换行，异常消息保持一行。"""
+    """提取响应正文前缀并折叠空白字符，生成适合单行日志输出的简短片段。"""
     if text is None:
         return None
     clipped = " ".join(text.split())[:_SNIPPET_LIMIT]
@@ -88,7 +85,7 @@ def _snippet(text: str | None) -> str | None:
 
 
 def _describe(step: str, upstream_status: int | None, snippet: str | None) -> str:
-    """拼 str()：一句能直接写进日志的人话。"""
+    """构造可直接写入日志的单行异常摘要字符串。"""
     parts = [f"FastGPT {step} 失败"]
     if upstream_status is not None:
         parts.append(f"上游状态 {upstream_status}")
@@ -98,11 +95,10 @@ def _describe(step: str, upstream_status: int | None, snippet: str | None) -> st
 
 
 def _progress_event(line: str) -> ProgressEvent | None:
-    """flowNodeStatus 的 data 行 → ProgressEvent。解析不出来就跳过。
+    """将 flowNodeStatus 事件的 data 行解析为 ProgressEvent；格式不符时跳过并返回 None。
 
-    载荷只有 {name, status} 两个字符串字段（实测见 docs/FASTGPT_API.md
-    「流式行为」）。字段不是字符串就不猜，丢掉这一条；
-    日志里不写载荷内容。
+    预期载荷仅含 name 与 status 两个字符串字段（见 docs/FASTGPT_API.md「流式行为」）；
+    字段缺失或类型非字符串时直接丢弃该帧，且不在日志中打印原始载荷内容。
     """
     data = line.strip()
     if not data.startswith("data:"):
@@ -171,11 +167,10 @@ def _content(payload: object) -> str | None:
 
 
 def _read_body(response: httpx2.Response, step: str) -> dict[str, object]:
-    """响应正文 JSON → dict。step 是调用它的方法名，原样进异常。
+    """将上游 HTTP 响应解析为 JSON 字典并校验外层状态码；step 为调用方步骤名。
 
-    解析和结构类的失败不带 snippet：走到这里 HTTP 已经是 200，正文可能
-    带学生数据（records 的成功响应），不能漏进异常文本；细节看 raise
-    之前的 logger.error 行。
+    JSON 解析或结构校验失败时不附带 snippet：进入本函数时 HTTP 状态码已为 200，
+    响应正文（如 records 接口）可能含学生对话内容，不可写入异常（原因见 logger.error）。
     """
     try:
         payload = response.json()
@@ -200,8 +195,7 @@ def _ok_body(payload: object, step: str) -> dict[str, object]:
 
 
 def _record_page(payload: dict[str, object], step: str) -> ChatRecordPage:
-    # 结构不对也不带 snippet：这是 code==200 的成功响应，正文带学生的
-    # 对话内容，不能进异常文本。
+    # 数据结构不符时同样不带 snippet，防止 code==200 响应中的学生对话内容进入异常消息。
     data = payload.get("data")
     if not isinstance(data, dict):
         raise FastGPTError(step)

@@ -48,8 +48,7 @@ def load_settings() -> Settings:
         )
 
     if settings.debug == 1:
-        # debug 开关打开时把 server 的日志级别放到 DEBUG：全文一类的日志
-        # （对话请求体、FastGPT 上游原文）平时只走 logger.debug，不写出来。
+        # 调试模式下将 server 日志级别下调至 DEBUG，输出完整请求体与上游原始流帧。
         logging.getLogger("server").setLevel(logging.DEBUG)
 
     _cached = settings

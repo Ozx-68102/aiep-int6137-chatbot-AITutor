@@ -1,39 +1,35 @@
 import {type RefObject, useEffect, useRef} from 'react';
 
 /**
- * Turnstile widget 的接线：点「登录」才渲染（显式渲染可以在任意时刻调用），
- * 平时不显示。失败或成功的现场都原地保留，用户改动用户名或密码时才移除
- * （hide）；下一次点击重新渲染一个全新的 widget、跑一轮全新验证——令牌
- * 一次性，旧 widget 不论成败都不能复用。学生登录和控制台登录两个表单各挂
- * 一个实例，action 值与后端约定一致（server/src/server/turnstile.py）。
+ * Cloudflare Turnstile 人机验证组件封装：点击「登录」按钮时才显式渲染组件，平时不展示。
+ * 验证成功或失败后保留当前组件视图，待用户修改用户名或密码时再移除（hide）；
+ * 由于验证令牌为一次性有效，下次点击登录时会销毁旧实例并重新渲染全新组件完成验证。
+ * 学生端登录与控制台登录表单各自挂载独立实例，action 参数与服务端校验约定一致（server/src/server/turnstile.py）。
  *
- * 挂载容器的 ref 由调用方建好传进来，不随返回值流出：ref 混进渲染期间
- * 读取的值里，React Compiler 的 lint 会按「渲染中读 ref」拦下整个组件。
- * 这个 hook 也因此不带任何 React 状态：控制器只有 start/hide 两个命令式
- * 动作，界面由表单自己的 working/locked 状态驱动。
+ * 挂载容器的 ref 由调用方创建并传入，不作为返回值暴露，避免返回值在渲染期间被读取时触发 React Compiler
+ * 的渲染期读取 ref 检查。本 hook 不维护内部 React 状态，仅提供 start 与 hide 两个命令式方法，界面状态由表单自身维护。
  *
- * sitekey 是公开信息（随页面源码下发），写成常量不违反「密钥只放 .env」
- * 的规矩——那条说的是 secret key，只在服务端 siteverify 时使用。
+ * sitekey 属于随前端页面下发的公开配置，可直接定义为前端常量；服务端校验所用的 secret key 则仅存放于根目录 .env 中。
  */
 export const TURNSTILE_SITEKEY = '0x4AAAAAAF3s6UAHLQBINHTO';
 
-/** 点击后等待脚本的轮询间隔与上限：脚本从打开页面起就在异步加载，正常
- * 点不到它没就绪的时候；等到上限（10 秒）还没就绪，按连不上验证服务处理。 */
+/** 点击登录后等待 Turnstile 脚本就绪的轮询间隔（毫秒）与最大轮询次数：页面加载时脚本已在异步加载，
+ * 若等待超过上限（10 秒）仍未就绪，则按无法连接验证服务处理。 */
 const scriptPollMs = 50;
 const scriptPollLimit = 200;
 
 export type TurnstileStartHandlers = {
-  /** 验证通过、拿到令牌：表单应立即拿它提交登录（令牌 300 秒过期、一次性）。 */
+  /** 验证通过并获取一次性令牌（有效期 300 秒），表单应立即携带该令牌提交登录请求。 */
   onToken: (token: string) => void;
-  /** 验证没通过。reason 为 'verify'：挑战出错/超时/令牌过期，widget 留在
-   * 失败现场；'script'：点击后等脚本超时，widget 根本没出现，按连接类失败处理。 */
+  /** 验证未通过：reason 为 'verify' 表示验证挑战出错、超时或令牌过期，保留组件失败视图；
+   * 为 'script' 表示等待验证脚本加载超时，组件未能渲染，按网络连接失败处理。 */
   onFailed: (reason: 'verify' | 'script') => void;
 };
 
 export type TurnstileController = {
-  /** 点「登录」时调用：移除旧 widget，必要时等脚本，然后渲染全新 widget 开始验证。 */
+  /** 点击登录时调用：移除旧组件实例，等待脚本就绪后渲染新组件并开始人机验证。 */
   start: (handlers: TurnstileStartHandlers) => void;
-  /** 用户名或密码变动时调用：移除 widget、取消没完成的等待，回到「没出现过」的状态。 */
+  /** 用户名或密码变更时调用：移除验证组件并取消未完成的脚本轮询定时器，重置为初始未渲染状态。 */
   hide: () => void;
 };
 
@@ -75,9 +71,8 @@ export function useTurnstile(
         callback: (token) => {
           handlers.onToken(token);
         },
-        // 三种「没通过」一个待遇：现场留着，表单锁按钮，改动用户名或密码
-        // 才移除现场。retry 用默认值 auto：临时性故障由 widget 自己先重试，
-        // 重试耗尽才轮到 error-callback。
+        // 令牌过期、验证出错与超时统一按验证未通过处理：保留组件当前状态并由表单锁定提交按钮，
+        // 直至用户修改用户名或密码时再移除组件。retry 保持默认值 auto，瞬时故障由组件先行自动重试，耗尽后触发 error-callback。
         'expired-callback': () => {
           handlers.onFailed('verify');
         },
@@ -108,8 +103,8 @@ export function useTurnstile(
     }, scriptPollMs);
   }
 
-  // 卸载时的清理：逻辑与 removeWidget 相同，但必须内联写——effect 的清理
-  // 函数引用组件体里的函数会被依赖收集盯上，效果变成每次渲染都重跑。
+  // 组件卸载时清理定时器与验证组件实例：清理逻辑与 removeWidget 一致，此处直接内联编写，
+  // 避免在 useEffect 中引用组件内部函数而被依赖项检查规则要求加入依赖数组，导致每次渲染都重新执行。
   useEffect(() => {
     return () => {
       if (timerRef.current !== undefined) {

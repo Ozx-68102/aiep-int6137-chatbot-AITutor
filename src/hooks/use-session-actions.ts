@@ -22,14 +22,13 @@ type SessionActionsDeps = {
 };
 
 /**
- * 会话列表上的四个动作：改名、删会话、置顶/取消置顶，以及首问自动
- * 命名的保存（saveTitle）。titleSaves 记着正在进行的改名请求，新的改名
- * 先等旧的完成，避免乱序互相覆盖。
+ * 会话列表管理操作：包含重命名会话、删除会话、置顶或取消置顶，以及首条提问自动生成标题的保存（saveTitle）。
+ * titleSaves 记录各会话正在进行中的标题保存 Promise，后续重命名请求会等待前置请求完成后再发送，避免并发响应乱序覆盖。
  */
 export function useSessionActions(deps: SessionActionsDeps) {
   const navigate = useNavigate();
   const titleSaves = useRef(new Map<string, Promise<void>>());
-  // 异步流程可能跨渲染：依赖放进 ref，镜像在效果里做（渲染期间写 ref 被禁止）。
+  // 异步请求可能跨越多次渲染，通过 useEffect 将最新依赖同步至 ref（避免在渲染期间写入 ref）。
   const depsRef = useRef(deps);
   useEffect(() => {
     depsRef.current = deps;
@@ -64,7 +63,7 @@ export function useSessionActions(deps: SessionActionsDeps) {
       return true;
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
-        // 凭证被注销：统一文案，不透出后端 detail（「未登录」）。
+        // 登录会话已失效：使用统一的会话过期提示文案，不直接透传服务端 401 响应的 detail 字段。
         onEnterLogin(sessionExpiredText(error, locale));
         return false;
       }
@@ -87,7 +86,7 @@ export function useSessionActions(deps: SessionActionsDeps) {
         return false;
       }
       if (error instanceof ApiError && error.status === 401) {
-        // 凭证被注销：统一文案，不透出后端 detail（「未登录」）。
+        // 登录会话已失效：使用统一的会话过期提示文案，不直接透传服务端 401 响应的 detail 字段。
         onEnterLogin(sessionExpiredText(error, locale));
         return false;
       }
@@ -118,7 +117,7 @@ export function useSessionActions(deps: SessionActionsDeps) {
       await deleteSession(id);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
-        // 凭证被注销：统一文案，不透出后端 detail（「未登录」）。
+        // 登录会话已失效：使用统一的会话过期提示文案，不直接透传服务端 401 响应的 detail 字段。
         onEnterLogin(sessionExpiredText(error, locale));
         return false;
       }
@@ -133,8 +132,7 @@ export function useSessionActions(deps: SessionActionsDeps) {
     onShowToast(translations[locale].deleteDone);
     onStopPolling(id);
     onClearPending(id);
-    // 会话删掉了，它自己的草稿也一起清掉：sessionStorage 里不给已经不存在的
-    // 会话留半截字。
+    // 删除会话后同步清除该会话在 sessionStorage 中保存的本地草稿。
     clearDraft(id);
     if (!wasCurrent) {
       return true;
@@ -145,14 +143,13 @@ export function useSessionActions(deps: SessionActionsDeps) {
   }
 
   /**
-   * 置顶/取消置顶走乐观更新：点下去界面立刻生效，请求在后台发，
-   * 成功后把本地值换成服务端的权威值；失败回滚界面，并用现有的
-   * toast 服务弹出错误（成功不提示）。
+   * 置顶与取消置顶采用乐观更新：点击后立即更新本地会话状态，后台异步发送请求，
+   * 成功后以服务端返回的时间戳更新本地状态；失败时回滚本地状态并通过 toast 提示错误信息。
    */
   async function pinOpenSession(id: string, pinned: boolean) {
     const {locale, setSessions, onShowToast, onEnterLogin, onConnectionWarning} = depsRef.current;
     const text = translations[locale];
-    // 先本地生效：pinnedAt 先用本地时间，服务端回来再换成权威值。
+    // 先应用乐观更新：pinnedAt 暂用本地当前时间，待服务端响应后替换为服务端返回值。
     setSessions((current) =>
       current.map((session) =>
         session.id === id
@@ -168,24 +165,23 @@ export function useSessionActions(deps: SessionActionsDeps) {
         ),
       );
     } catch (error) {
-      // 回滚：pinned 恢复成点击前的状态（!pinned）。原来的 pinnedAt 没有
-      // 快照，恢复成 null。罕见的回滚场景下只影响这条会话在置顶组里的
-      // 先后，可以忽略。
+      // 请求失败时回滚置顶状态（恢复为 !pinned）；原 pinnedAt 未保存快照而重置为 null，
+      // 仅在回滚场景下影响该会话在已置顶分组内的排序顺序。
       setSessions((current) =>
         current.map((session) =>
           session.id === id ? {...session, pinned: !pinned, pinnedAt: null} : session,
         ),
       );
       if (error instanceof ApiError && error.status === 401) {
-        // 凭证被注销：统一文案（「未登录」不透出），这里不再弹 toast。
+        // 登录会话已失效：使用统一的会话过期提示文案退回登录状态，不再额外弹出 toast。
         onEnterLogin(sessionExpiredText(error, locale));
         return;
       }
       if (connectionFailure(error)) {
-        // 连接类失败照旧走全局服务警示，保持和其他动作一致。
+        // 网络连接失败时触发全局服务不可达警示横幅，与其他会话操作保持一致。
         onConnectionWarning();
       }
-      // 失败反馈改走 toast：菜单点完就关了，输入区上方的警示框容易被漏看。
+      // 操作菜单在点击后即关闭，通过 toast 展示错误提示以免用户遗漏。
       onShowToast(explain(error, locale, text.connectionError));
     }
   }

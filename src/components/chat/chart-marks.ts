@@ -1,44 +1,43 @@
 /**
- * ```echarts 围栏的占位标记，以及把标记变回图表的那一步语法树改写。
+ * ```echarts 图表代码块的 Unicode 私用区占位标记定义及 HAST 语法树还原插件。
  *
- * 做法和内嵌 SVG 图片一致（见 image-marks.ts）：上游整块返回回答，message-body.ts
- * 先把围栏整段换成占位标记，打字机只播放正常文字，围栏里的 JSON 不会被逐字打出来；
- * 文字播完以后标记才变成图表。SVG 那套标记和改写一行没动，这里是另一套，用不同的
- * 私用区字符，两边互不干扰。
+ * 处理流程与内嵌 SVG 图片一致（见 image-marks.ts）：message-body.ts 先将图表代码块替换为短占位标记，
+ * 使打字机渐进播放仅推进正文而不逐字输出 JSON 配置；待文字播放完毕后，再将占位标记还原为图表节点。
+ * 图表标记采用与图片标记不相交的私用区起始码位，两者互不干扰。
  *
- * 标记是 `\uE004` + 一个编号字符 + `\uE001`，独占一个段落。被截在半路（编号或结尾
- * 没到）就当它不存在，宁可少显示，也不让标记字符露出来。
+ * 单个图表标记格式为 `\uE004` + 序号字符 + `\uE001`，独占一个段落。若渐进切片恰好停在标记中间，
+ * 未闭合的残缺标记在语法树转换阶段直接剔除，避免私用区字符直接渲染到界面。
  */
 
-/** 图表标记的开头（私用区，不与 image-marks.ts 的 \uE000-\uE003 重合）。 */
+/** 图表占位标记起始字符（Unicode 私用区，与 image-marks.ts 的 \uE000 至 \uE003 错开）。 */
 const CHART_OPEN = '\uE004';
-/** 标记的结尾，和图片标记共用同一个结尾字符。 */
+/** 占位标记结束字符，与图片标记共用同一码位。 */
 const MARK_END = '\uE001';
-/** 编号字符的起点，和图片标记同一段私用区。 */
+/** 序号编码起始码位（私用区）。 */
 const ID_BASE = 0xe100;
 
-/** 图表占位标记。 */
+/** 生成指定序号的图表占位标记字符串。 */
 export function chartMark(id: number): string {
   return `${CHART_OPEN}${String.fromCharCode(ID_BASE + id)}${MARK_END}`;
 }
 
-/** 校验过的一张图表：通过时有配置，没通过时有原因。 */
+/** 单张图表的解析校验结果：通过时携带配置对象与无障碍描述，未通过时携带失败原因。 */
 export type MessageChart =
   | {ok: true; key: string; option: Record<string, unknown>; label: string}
   | {ok: false; key: string; reason: string};
 
-/** 渲染时要用的界面文案。 */
+/** 图表渲染所需的本地化界面文案。 */
 export type ChartLabels = {
-  /** 没有读屏描述时用的替代文字。 */
+  /** 配置未提供无障碍描述时的默认替代文本。 */
   chart: string;
-  /** 校验或渲染没通过时的提示。 */
+  /** 图表配置未通过校验或渲染失败时的提示文本。 */
   unavailable: string;
 };
 
-/** 改写时的参数。 */
+/** 图表占位标记还原插件的参数。 */
 export type ChartRenderOptions = {
   charts: readonly MessageChart[];
-  /** 文字播完了没有：没播完什么都不显示，图表不提前出现。 */
+  /** 是否渲染图表：文字尚未播放完毕时为 false，隐藏占位段落。 */
   showCharts: boolean;
   labels: ChartLabels;
 };
@@ -55,7 +54,7 @@ function isElement(node: HastNode): node is HastElement {
   return node.type === 'element' && Array.isArray((node as HastElement).children);
 }
 
-/** 这个段落是不是只装着一个图表标记；是的话返回编号。 */
+/** 判断段落节点是否仅包含单个完整图表标记，命中时返回对应图表序号，否则返回 null。 */
 function chartIdOf(node: HastElement): number | null {
   if (node.tagName !== 'p' || node.children.length !== 1) {
     return null;
@@ -73,8 +72,8 @@ function chartIdOf(node: HastElement): number | null {
 }
 
 /**
- * 图表占位元素：带 data-chart-index 的 div，由 MarkdownText 的 div 组件按编号接手渲染；
- * 校验没通过的在这里直接给一行提示，不进组件。
+ * 构造图表 HAST 节点：校验通过时生成带 data-chart-index 属性的 div 交由 MarkdownText 渲染；
+ * 校验未通过时直接生成失败提示段落，不挂载图表组件。
  */
 function chartElement(chart: MessageChart, options: ChartRenderOptions): HastElement {
   if (!chart.ok) {
@@ -95,7 +94,7 @@ function chartElement(chart: MessageChart, options: ChartRenderOptions): HastEle
   };
 }
 
-/** 打字机停在标记中间时段落里只剩半截标记：整段不要，私用区字符不露到屏幕上。 */
+/** 判断段落是否仅包含渐进切片截断产生的半截图表标记，命中时整段剔除以防显示私用区字符。 */
 function isHalfMark(node: HastElement): boolean {
   if (node.tagName !== 'p' || node.children.length !== 1) {
     return false;
@@ -125,7 +124,7 @@ function transformChildren(parent: {children: HastNode[]}, options: ChartRenderO
       continue;
     }
     const chart = options.charts[id];
-    // 文字还没播完，或者编号对不上：整段不要，免得留一个空段落占行距。
+    // 文字尚未播放完毕或序号越界时移除该占位段落，避免留下空段落占用垂直间距。
     if (!options.showCharts || chart === undefined) {
       continue;
     }
@@ -134,7 +133,7 @@ function transformChildren(parent: {children: HastNode[]}, options: ChartRenderO
   parent.children = rebuilt;
 }
 
-/** rehype 插件：把图表占位段落变成图表（或一行失败提示）。 */
+/** rehype 插件：将消息中的图表占位段落转换为图表挂载容器或失败提示节点。 */
 export function rehypeMessageCharts(options: ChartRenderOptions) {
   return (tree: unknown) => {
     const root = tree as {children?: HastNode[]};

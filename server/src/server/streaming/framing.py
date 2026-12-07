@@ -4,20 +4,19 @@ from server.turn_status import DoneReason, DoneStatus
 from server.types import TurnDoneEvent
 from server.upstream import ProgressEvent
 
-# SSE 的公共响应头：no-store 不让任何一层缓存这条流；X-Accel-Buffering: no
-# 叫 nginx 这类反向代理别攒响应正文——攒住的话帧要等缓冲满才发得出去，
-# 静默期里页面连心跳都收不到。
+# SSE 响应公共头：no-store 禁止缓存流响应；X-Accel-Buffering: no 指示反向代理
+# 禁用响应缓冲并即时透传数据块，避免流式增量帧与空闲心跳被代理层积压。
 SSE_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
-# 收尾帧：和上游 FastGPT 的 [DONE] 一字不差，格式永不动。
-# 结局帧（event: done）在它之前发出；失败/被停的路径没有这一帧。
+# 标准流结束标记帧：与上游 FastGPT 的 [DONE] 格式一致；
+# 正常完成时在 event: done 事件帧之后发出，失败或被中止的流不下发此帧。
 DONE_FRAME = "data: [DONE]\n\n"
 
 
 def progress_chunk(event: ProgressEvent) -> str:
-    """跟前端钉死的进度帧：event: progress + {"name","status"}。
+    """构造与前端约定的节点进度帧：event: progress 加 {"name","status"} 载荷。
 
-    name/status 原样转发，不做映射（2026-11-05 维护者决定：节点名原样
-    显示）。前端解析器只认 data: 行，event: 行是给命名事件消费方的。
+    节点名称与状态按上游原值透传，不做服务端文案重映射；
+    旧版仅解析默认事件 data 行的客户端会自动忽略命名事件。
     """
     payload = json.dumps(
         {"name": event.name, "status": event.status},
@@ -30,11 +29,10 @@ def progress_chunk(event: ProgressEvent) -> str:
 def done_chunk(
     turn_id: str, outcome: DoneStatus, reason: DoneReason | None, bytes_sent: int
 ) -> str:
-    """跟前端钉死的结局帧：event: done + TurnDoneEvent JSON。
+    """构造与前端约定的轮次结束事件帧：event: done 加 TurnDoneEvent JSON 载荷。
 
-    与进度帧同款风格：命名事件、紧凑分隔符、ensure_ascii=False。
-    旧前端的解析器把未知命名事件的 data 整帧忽略，加这一帧不破坏
-    旧行为（2026-11-05 维护者决定：流里引入命名事件）。
+    采用与进度帧相同的紧凑 JSON 序列化格式（ensure_ascii=False）；
+    不支持该命名事件的旧版解析器会整帧忽略，保持向后兼容。
     """
     event = TurnDoneEvent(
         turn_id=turn_id,

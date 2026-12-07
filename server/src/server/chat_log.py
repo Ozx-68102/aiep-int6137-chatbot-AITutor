@@ -1,14 +1,11 @@
-"""我们自己存的会话记录。
+"""本地持久化的会话消息记录读写模块。
 
-FastGPT 那边也有一份，但那是它工作流的副产品：它清库就没了，
-被按停止的那一轮还会留下一条只有提问的记录。这里存一份我们自己说了算的。
+上游 FastGPT 的历史记录仅反映工作流执行副产物（上游清理数据时即丢失，且被中止的
+轮次可能仅残留用户提问行）。本模块维护本地 message 表作为前端展示的数据源。
 
-分工写在这里，以后改动照着来：
-
-- 模型看到什么：FastGPT（我们传 chatId，历史由它拼，最近 6 轮）。
-- 用户看到什么：这张表。
-
-两边不一致时以这张表为准：它是用户当时看见的那一份。
+模块职责边界：
+- 模型上下文：由 FastGPT 根据传入的 chatId 自行拼接最近历史轮次。
+- 前端历史展示：统一以本地 message 表为准。
 """
 
 import logging
@@ -39,14 +36,14 @@ class StoredMessage:
     role: Literal["user", "assistant"]
     text: str
     status: str
-    # 会话里的先后序号：排查工具（server.turn_dump）对齐行用。
+    # 会话内的递增消息序号，供诊断工具（server.turn_dump）按序对齐输出。
     seq: int
     feedback: FeedbackValue | None = None
 
 
 @dataclass(frozen=True)
 class StoredRound:
-    """一轮问答。answer 是 None 表示这一轮只有提问（被按停止的那种）。"""
+    """单轮问答记录。answer 为 None 表示该轮仅包含用户提问而无助手回复。"""
 
     turn_id: UUID
     question: str
@@ -55,14 +52,13 @@ class StoredRound:
 
 
 def begin_round(session_id: UUID, turn_id: UUID, question: str) -> bool:
-    """记下这一轮开始。返回提问和回答的占位行是否写进数据库。
+    """记录新轮次开始，返回提问与助手占位记录是否成功写入数据库。
 
-    提问先写进去，回答的位置先占着（状态是 streaming）：我们的进程要是
-    中途死了，这一轮就留在 streaming 状态，读线程看得出来，
-    还能按编号去上游把答案找回来。
+    预先写入用户提问行与状态为 streaming 的助手空占位行：若服务进程在流式生成
+    中途异常退出，该轮次将保留 streaming 状态，供后续启动核对或上游归档核对识别。
 
-    返回值要一路传下去：这里没写成，结束时就更正不到任何行（见
-    finish_round），摘要行得让人看得出这一轮根本没进表。
+    调用方需保留返回值：若初始写入失败，轮次结束时的 finish_round 将无法匹配到
+    待更新行，日志摘要（turn_summary）需据此如实记录 db_written=no。
     """
 
     def action(session: Session) -> None:
@@ -93,12 +89,12 @@ def begin_round(session_id: UUID, turn_id: UUID, question: str) -> bool:
 
 
 def finish_round(session_id: UUID, turn_id: UUID, text: str, status: str) -> bool:
-    """这一轮结束：写上最后的状态和文字。返回是否写进数据库（摘要行用）。
+    """在轮次结束时更新最终状态与助手回复文本，返回是否成功持久化写入。
 
-    事务提交成功不等于这一轮写进去了：开始时写库失败过（begin_round 返回
-    假，提问和回答的占位行没建成），结束时更正匹配不到任何行——事务照样
-    成功提交，一行都没动。这里把「一行都没匹配到」也判为没写成，否则摘要
-    行会显示 db_written=true，而表里根本没有这一轮。
+    仅凭数据库事务提交成功不足以确认本轮已入库：若轮次开始时初始写入失败
+    （begin_round 返回 False，未创建占位行），本函数的查询更新将匹配不到任何记录，
+    但空事务仍会正常提交。此处将匹配行数为 0 的情况一并判定为未写入，避免日志摘要
+    在数据库无该轮记录时误报 db_written=yes。
     """
     matched = 0
 
@@ -123,7 +119,7 @@ def finish_round(session_id: UUID, turn_id: UUID, text: str, status: str) -> boo
 
 
 def delete_round(session_id: UUID, turn_id: UUID) -> None:
-    """删掉一轮的记录。重发的时候用：上一轮的记录要跟着上游一起删掉。"""
+    """删除指定轮次的本地消息记录（重试发送时与上游历史清理同步执行）。"""
 
     def action(session: Session) -> None:
         _delete_turn_rows(session, session_id, turn_id)
@@ -136,7 +132,7 @@ def set_feedback(
     turn_id: UUID,
     feedback: FeedbackValue | None,
 ) -> None:
-    """记下或清掉这一轮回答的点赞/点踩。"""
+    """写入或清除指定轮次助手回复的反馈评价（点赞或点踩）。"""
 
     def action(session: Session) -> None:
         session.execute(
@@ -153,7 +149,7 @@ def set_feedback(
 
 
 def delete_session_messages(session_id: UUID) -> None:
-    """删掉一场会话的全部记录。删会话的时候用。"""
+    """删除指定会话下的全部本地消息记录。"""
 
     def action(session: Session) -> None:
         session.execute(delete(ChatMessage).where(ChatMessage.session_id == session_id))
@@ -162,12 +158,13 @@ def delete_session_messages(session_id: UUID) -> None:
 
 
 def fail_stuck_rounds() -> int:
-    """启动核对：把表里所有 status=streaming 的行一次标成 failed。
+    """服务启动状态核对：将 message 表中所有残留的 streaming 记录批量更新为 failed。
 
-    单进程前提（docs/CHAT_STREAM_PROTOCOL.md「单进程前提」一节）：进程重启时
-    不可能有「还在写」的轮次——那些行必是已中止却仍标着「在写」的轮次（写它的进程已经随旧进程
-    死了）。读时保底修正（history.merge_current_turn）同样会把它们降级展示，
-    这里把数据库一次清干净。返回受影响的行数；写进数据库失败只记警告。
+    基于单进程部署前提（详见 docs/CHAT_STREAM_PROTOCOL.md「单进程前提」一节），
+    服务进程启动时不存在正在执行的流式轮次，表中状态仍为 streaming 的记录均为
+    上次服务进程异常退出前未能完成收尾的轮次。读取路径（history.merge_current_turn）
+    同样会对这类记录做降级展示，本函数在启动阶段一次性修正数据库持久化状态。
+    返回受影响的行数；写入失败时仅记录警告日志。
     """
     try:
         with db_session() as session:
@@ -186,14 +183,13 @@ def fail_stuck_rounds() -> int:
 
 
 def read_messages(session_id: UUID) -> list[StoredMessage]:
-    """一场会话的记录，按先后顺序。数据库错误如实上抛。
+    """按序号升序读取指定会话的全部本地消息记录，数据库异常原样向上抛出。
 
-    这里是 HTTP 读路径（GET messages；history.backfill_session 复制完也走
-    这里），SQLAlchemyError 由路由捕获后回 503。不能忽略异常返回空列表：
-    那样路由回 200 加空历史，把数据库故障伪装成「没有消息」，页面分不清
-    是数据库出错还是这场会话真是空的。
-    对比下面的 _write：轮次进行中的写进数据库失败是故意忽略的（归档降级，上游
-    还有一份保底）。读写两个方向语义不同，别强行对齐。
+    本函数服务于 HTTP 历史读取路径（GET messages 以及 history.backfill_session
+    回填后的重读），SQLAlchemyError 由路由层捕获并转换为 HTTP 503。此处不可吞没
+    异常并返回空列表，否则路由层会返回 HTTP 200 与空数组，使客户端无法区分数据库
+    故障与空会话。这与下方 _write 在流式轮次中容忍持久化写入失败（降级为仅依赖
+    上游历史回填数据源）的设计方向不同。
     """
     with db_session() as session:
         rows = session.scalars(
@@ -201,7 +197,7 @@ def read_messages(session_id: UUID) -> list[StoredMessage]:
             .where(ChatMessage.session_id == session_id)
             .order_by(ChatMessage.seq)
         ).all()
-        # 在会话还开着的时候把内容取出来：会话一关，这些行就读不到了。
+        # 在 SQLAlchemy Session 关闭前提取属性构造值对象，避免会话关闭后访问属性报错。
         return [
             StoredMessage(
                 id=str(row.id),
@@ -217,10 +213,10 @@ def read_messages(session_id: UUID) -> list[StoredMessage]:
 
 
 def has_turn(session_id: UUID, turn_id: UUID) -> bool:
-    """这场会话的表里有没有这一轮（点赞点踩端点用）。
+    """检查指定会话在本地表中是否存在该轮次记录（供消息反馈端点校验）。
 
-    读数据库失败按没有处理：宁可回 404，也不把一个查不到的轮次放去上游。
-    这里的忽略是有意的（失败方向保守）；如实上抛的读路径见 read_messages。
+    数据库读取异常时按未找到处理，由调用方返回 HTTP 404，避免在本地无法确认轮次
+    归属时向上游转发反馈请求；需要原样上抛数据库异常的读取路径见 read_messages。
     """
     try:
         with db_session() as session:
@@ -244,16 +240,16 @@ def has_turn(session_id: UUID, turn_id: UUID) -> bool:
 
 
 def backfill(session_id: UUID, rounds: list[StoredRound]) -> bool:
-    """把上游那一份复制一份过来。返回是否复制进数据库。
+    """将上游历史轮次批量回填至本地 message 表，返回是否成功写入数据库。
 
-    旧会话还没有我们自己的记录，第一次读到的时候复制一份，复制完以我们这份为准。
-    返回值要一路传下去：复制失败时调用方不能把「表里还是空的」当成「这场会话
-    没有消息」照常回空历史，那会把一次数据库故障伪装成空会话。
+    存量旧会话首次被读取时尚无本地记录，通过本函数回填后即统一以本地表为准。
+    调用方须检查返回值：若回填写入失败，不可继续按空表返回空历史列表，以免将数据库
+    写入故障掩盖为空会话。
     """
 
     def action(session: Session) -> None:
         if _has_rows(session, session_id):
-            # 这场会话已经有记录了（可能正好有一轮在写）：不复制。
+            # 若该会话已存在本地消息记录（例如并发产生了新轮次），则跳过回填。
             return
         seq = _next_seq(session, session_id)
         for item in rounds:
@@ -285,10 +281,10 @@ def backfill(session_id: UUID, rounds: list[StoredRound]) -> bool:
 
 
 def rounds_from_records(records: list[ChatRecord]) -> list[StoredRound]:
-    """上游的记录整理成一轮一轮的问答。
+    """将上游扁平消息列表按先后顺序配对整理为问答轮次列表。
 
-    上游那一份：回答的编号是我们给的（responseChatItemId），提问的编号是它自己的。
-    提问跟回答按先后顺序配对。
+    上游历史中，助手回复的记录 ID 即本服务请求时传入的 responseChatItemId（轮次编号），
+    用户提问则带有上游生成的记录 ID；本函数按顺序将相邻的提问与回复配对为单轮记录。
     """
     rounds: list[StoredRound] = []
     question = ""
@@ -310,7 +306,7 @@ def rounds_from_records(records: list[ChatRecord]) -> list[StoredRound]:
         has_question = False
 
     if has_question:
-        # 只有提问没有回答：那一轮被按了停止，上游只记下了提问。
+        # 末尾仅有用户提问而无助手回复，表示该轮次在生成回复前已被中止。
         rounds.append(
             StoredRound(
                 turn_id=uuid4(),
@@ -323,7 +319,7 @@ def rounds_from_records(records: list[ChatRecord]) -> list[StoredRound]:
 
 
 def _turn_id_of(record_id: str) -> UUID:
-    """上游那条回答记录的编号就是我们的轮次编号。不是编号的另给一个。"""
+    """将上游回复记录 ID 解析为轮次 UUID；若非合法 UUID 格式则生成新 UUID。"""
     try:
         return UUID(record_id)
     except ValueError:
@@ -343,9 +339,9 @@ def _write(
     session_id: UUID,
     action: Callable[[Session], None],
 ) -> bool:
-    """写进数据库失败不能让整个聊天功能中断：这份记录只是我们自己留的一份，上游还有。
+    """执行本地消息表写入事务并捕获数据库异常，避免因本地归档写入失败中断主对话流程。
 
-    返回是否写成，需要知道结果的调用方（日志摘要行）用。
+    返回事务是否成功提交，供日志摘要行等需要感知持久化状态的调用方使用。
     """
     try:
         with db_session() as session:

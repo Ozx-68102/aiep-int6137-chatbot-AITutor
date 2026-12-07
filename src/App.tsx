@@ -26,10 +26,9 @@ import type {Session} from './type/chat.ts';
 import {htmlLang, localeFromSystem, type Locale} from './type/locale.ts';
 
 /**
- * /admin 懒加载（O2）：AdminConsole 和它的子组件随动态 import 单独成块，
- * 访问控制台才下载，聊天侧的用户不必下载管理员代码。分块由动态 import 自然
- * 产生，vite.config.ts 不用动。AdminConsole 是命名导出，lazy 要 default
- * 形状，这里包一层。
+ * /admin 路由按需加载：AdminConsole 及其子组件通过动态 import 拆分为独立代码块，
+ * 仅在访问管理员控制台时下载，普通聊天页面无需加载管理端代码。
+ * React.lazy 要求模块包含 default 导出，此处将命名导出 AdminConsole 映射为 default。
  */
 const AdminConsole = lazy(() =>
   import('./components/admin/AdminConsole.tsx').then((module) => ({
@@ -37,19 +36,15 @@ const AdminConsole = lazy(() =>
   })),
 );
 
-// 分块加载失败的提示一次页面会话只弹一条：发布期间新旧版本交错（旧页面要旧分块、
-// 服务器已换新）会让每个动态 import 都失败，不设这个标记会反复弹。
-// 模块级变量跨组件挂载卸载存活，刷新页面即复位——刷新后就拿到新分块了，
-// 一次就够。
+// 动态代码块加载失败提示在单次页面生命周期内最多展示一次：版本发布切换期间，旧页面请求已被替换的旧哈希代码块
+// 会导致多个动态 import 连续失败，使用模块级标志位防止重复弹出提示，刷新页面后自动重置并加载新版本资源。
 let chunkFailureNoticed = false;
 
 /**
- * 捕获动态分块加载失败（发布期间新旧版本交错的窗口）：Vite 对动态 import 失败统一派
- * vite:preloadError，这里弹 toast 提示刷新页面拿新版本。刻意渲染在
- * PageBoundary 外面：/admin 的分块加载失败时，lazy 的 rejection 会把整页
- * 送进错误边界，toast 得留在边界外才看得见。
- * 语言不属于任何页面状态：跟着本地记的资料走，读不到随系统（PageBoundary
- * 同款做法）；失败瞬间取一次快照，不随后续切语言联动。
+ * 监听 Vite 动态代码块加载失败事件（vite:preloadError）并弹出 Toast 提示用户刷新页面。
+ * 该组件挂载在 PageBoundary 外部：当 /admin 路由的懒加载代码块加载失败时，React.lazy 抛出的异常会触发
+ * PageBoundary 渲染错误回退界面，将 Toast 置于错误边界外可确保提示正常显示。
+ * 提示文案语言在触发时优先读取本地缓存资料，未命中时回退至系统语言（与 PageBoundary 一致）。
  */
 function ChunkFailureToast() {
   const [toast, setToast] = useState<(ToastItem & {lang: string}) | null>(null);
@@ -79,11 +74,10 @@ function ChunkFailureToast() {
 }
 
 /**
- * 路由用真实路径：/admin 整页渲染管理员控制台，其余地址交给聊天侧
- * （ChatApp），由它再认 /、/chat/:id、/password 和 /login；不带 id 的
- * /chat 和未知路径一律归位到根路径。控制台是完全独立的一页——聊天侧
- * 的会话和用户信息引导流程一概不跑（ChatApp 根本不挂载）。懒加载分块
- * 下载期间给一个与控制台自己的 checking 占位同款的空白占位，不引入新文案。
+ * 顶层客户端路由：/admin 独立渲染管理员控制台；其余路径均交由 ChatApp 处理，
+ * 由其识别 /、/chat/:id、/change-pwd、/force-change-pwd 与 /login（旧路径 /password、不带 ID 的 /chat
+ * 及其他未知路径均自动重定向至对应规范路径或根路径）。访问 /admin 时不挂载 ChatApp，因此不会执行聊天侧的
+ * 会话与用户资料初始化请求。懒加载代码块下载期间渲染与控制台鉴权检查阶段一致的背景占位容器。
  */
 export default function App() {
   return (
@@ -118,7 +112,7 @@ function ChatApp() {
   const [draft, setDraft] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const [username, setUsername] = useState<string | null>(() => cachedProfile?.username ?? null);
-  // 离线启动：侧栏头像先显示本地缓存，不会闪现默认图（P12 的侧栏半边）。
+  // 初始化时优先读取本地缓存的头像 Data URL，避免离线启动或首屏加载期间闪现默认头像。
   const [avatarUrl, setAvatarUrl] = useState<string | null>(() => readCachedAvatarData());
   const [view, setView] = useState<'chat' | 'profile'>('chat');
   const [composingNew, setComposingNew] = useState(false);
@@ -126,13 +120,10 @@ function ChatApp() {
   const [enteringIds, setEnteringIds] = useState<Set<string>>(() => new Set());
   const [toast, setToast] = useState<ToastItem | null>(null);
   const draftRef = useRef(draft);
-  // 异步回调和效果调用的函数统一从 ref 里拿 navigate：走 ref 就不会成为
-  // 各个效果的响应式依赖。
+  // 异步回调与 useEffect 内部统一通过 ref 读取 navigate，避免将其纳入 useEffect 的依赖数组。
   const navigateRef = useRef(navigate);
-  // enterLogin 和启动效果会被效果捕获，不能直接引用 hook 返回的对象
-  // （响应式），一律走下面这几个 ref 拿最新的 API——和 navigateRef 同一做法。
-  // 这些 ref 建在对应 hook 接线之前（更早已接线的 hook 要拿着它们去读），
-  // 初值给 null，由接线完成后的镜像效果填上。
+  // 各自定义 hook 之间存在交叉调用，提前声明保存各 hook 返回对象的 ref，初始值为 null，
+  // 在下方无依赖的 useEffect 中同步写入最新引用，使异步回调与前置 hook 的 effect 始终读取最新方法。
   const routingRef = useRef<ReturnType<typeof usePathRouting> | null>(null);
   const serviceRef = useRef<ReturnType<typeof useServiceStatus> | null>(null);
   const engineRef = useRef<ReturnType<typeof useTurnEngine> | null>(null);
@@ -247,10 +238,10 @@ function ChatApp() {
   });
   const password = usePasswordChange({
     locale,
-    // 改密成功的收尾不走守卫（守卫会忽略它）：回记下的来路就地渲染登录屏，
-    // 登录屏带「密码已修改，请用新密码重新登录」的提示（finishPasswordChange）。
+    // 密码修改成功后的收尾回调：导航回已记录的来源会话路径并渲染登录页，
+    // 同时展示「密码已修改，请用新密码重新登录」提示（见 finishPasswordChange）。
     onFinish: finishPasswordChange,
-    // 401（会话已死）：表单错误已是统一文案，登录屏上带同句，不透出「未登录」。
+    // 提交修改密码时收到 HTTP 401（登录会话已失效）：切回登录页并展示统一的会话过期提示文案。
     onSessionExpired: (message) => {
       enterLogin(null);
       setLoginDetail(message);
@@ -306,15 +297,15 @@ function ChatApp() {
 
   const serviceNotice = serviceNoticeText(service.serviceState, text);
   const activePending = active ? engine.pendingIds.has(active.id) : false;
-  // 当前会话最新的进度节点名（没有进度时 undefined）：等待气泡里显示。
+  // 当前活跃会话最新的工作流节点进度名称（无进度时为 undefined），展示在等待回复气泡中。
   const progressText = active ? engine.progressBySession[active.id] : undefined;
   const historyLocked = engine.historyLoadingId === active?.id && active.messages.length === 0;
-  // 打字和发送分开解锁（N9）：流式回答期间不再锁键盘——想到追问可以先记下来；
-  // 发送照旧等这一轮结束（sendLocked，输入框有字时给禁用的发送按钮＋提示）。
-  // 首条消息建会话中（sendingNew）和留在原页面的过期状态仍然锁输入。
+  // 输入锁定与发送锁定分离：流式生成回复期间允许用户在输入框中提前编辑追问内容，
+  // 但发送操作仍需等待当前轮次结束（sendLocked 为 true 时禁用发送按钮并展示等待提示）；
+  // 新对话首条消息创建会话期间（sendingNew）以及当前会话处于登录过期状态时仍锁定输入框。
   const inputLocked = sendingNew || sessionInvalid !== null;
   const sendLocked = inputLocked || activePending || historyLocked;
-  // 会话级的提示都在输入区分隔线上方的警示框里（聊天滚动区与输入区之间的流内节点），只有一种样子。
+  // 会话级提示统一收敛至输入区分隔线上方的流内警示框区域（位于消息滚动区与输入区之间）。
   const warnings = warningsFor({
     sessionInvalid,
     serviceNotice,
@@ -330,16 +321,14 @@ function ChatApp() {
     },
   });
 
-  // 标签页标题（N11）：有活跃会话且有标题就是「{会话名} - H^2 Bot」，
-  // 新对话、无标题、未登录都只是「H^2 Bot」。切会话、改名、置顶刷新
-  // （sessions 整份替换）、登录登出都经由 active 自动跟随，不用额外接线。
-  // lang 与 title 两件事统一住在 useDocumentMeta（O8）。
+  // 同步更新 html lang 属性与浏览器标签页标题：存在带标题的活跃会话时显示「{会话标题} - H^2 Bot」，
+  // 新对话、无标题会话或未登录状态下显示「H^2 Bot」；切换会话、重命名、列表刷新及登录状态变化均自动联动。
   useDocumentMeta(locale, active?.title ?? null);
 
-  /** 成功之后的短提示：弹窗自己关了，得有个地方告诉用户「成了」。 */
+  /** 展示操作成功后的轻量 Toast 提示（例如弹窗关闭后的重命名或删除确认提示）。 */
   function showToast(message: string) {
     toastCount.current += 1;
-    // id 只在这里生成（O7）：Toast 组件拿它重播动画、重新计时 3 秒，不再自造计数。
+    // 每次调用递增 id，供 Toast 组件识别新提示并重置进场动画与 3 秒自动关闭定时器。
     setToast({id: toastCount.current, text: message});
   }
 
@@ -355,9 +344,8 @@ function ChatApp() {
       return;
     }
     setEnteringIds((current) => new Set(current).add(id));
-    // 保底清理：正常由 onAnimationEnd 移除；气泡在动画结束前就被删掉时
-    // （重发去掉旧回答、发送没成功整轮回滚），onAnimationEnd 不会再来，
-    // id 会一直残留在集合里。进场动画最长 300ms，500ms 后再清一次，幂等。
+    // 定时清理回退：常规情况下由气泡节点的 onAnimationEnd 移除 ID；若气泡在进场动画结束前已被卸载
+    // （如重试移除旧回复或发送失败整轮回滚），onAnimationEnd 不会触发。进场动画最长 300ms，500ms 后做一次幂等清理。
     window.setTimeout(() => {
       setEnteringIds((current) => {
         if (!current.has(id)) {
@@ -410,13 +398,11 @@ function ChatApp() {
     );
   }
 
-  // 「必须修改密码」拦截：标记为真就只渲染强制改密页（守卫把地址强制改到
-  // /force-change-pwd），正常聊天主体一概不渲染。被标记的登录不算登录成功：
-  // 服务器发的只是一条能到豁免路径的受限会话。「放弃本次登录」＝放弃这条
-  // 受限会话（cancelGatedLogin 作废会话、回记下的来路就地登录），标记不清
-  // 除，下次登录仍会被拦。改密成功后服务器吊销这个账号的全部登录（含当前
-  // 设备）：页面就地亮「密码已修改」提示（password.changed），片刻后收尾回
-  // 记下的来路就地渲染登录屏；重新登录后由登录响应里的标记解除拦截。
+  // 强制修改密码流程拦截：mustChangePassword 为 true 时仅渲染强制修改密码页（路由重定向逻辑将地址固定在
+  // /force-change-pwd），不渲染聊天主界面。此时服务端仅签发仅限访问豁免接口的受限会话；
+  // 点击「放弃本次登录」会调用 cancelGatedLogin 注销该受限会话并返回已记录的来源路径展示登录页，
+  // 账号的强制改密标记保持不变，下次登录仍需先修改密码。密码修改成功后服务端会吊销该账号的所有会话，
+  // 页面短暂展示修改成功提示（password.changed）后返回来源路径渲染登录页，待用户使用新密码重新登录后解除拦截。
   if (mustChangePassword) {
     return (
       <ChangePasswordPage
@@ -432,10 +418,9 @@ function ChatApp() {
     );
   }
 
-  // 自助改密是独立的一页（/change-pwd），不是弹窗：没有背景可误点，密码输
-  // 一半不会丢。刷新和后退都是页面的行为，不是弹窗的。改密成功后就地亮
-  // 提示，收尾与闸门同一套：回记下的来路（markPasswordPushed 记下的）就地
-  // 登录，见 use-auth-flow 的 finishPasswordChange。
+  // 自助修改密码采用独立路由页面（/change-pwd），避免弹窗误触遮罩导致已输入内容丢失，并原生支持页面刷新与浏览器后退。
+  // 修改成功后在当前页展示成功提示，随后与强制修改密码流程共用 finishPasswordChange 收尾，
+  // 导航回进入修改密码前记录的来源会话路径并渲染登录页。
   if (location.pathname === SELF_CHANGE_PWD) {
     return (
       <ChangePasswordPage
@@ -448,12 +433,11 @@ function ChatApp() {
         onCancel={() => {
           password.setError(null);
           if (routing.isPasswordPushed()) {
-            // 入口压入过一条历史记录：取消就是后退，路径效果会把视图跟着地址带回去。
+            // 从应用内入口跳转进入时已压入浏览器历史记录，取消时执行后退并由路由同步 useEffect 还原对应视图。
             void navigate(-1);
             return;
           }
-          // 直接以 /change-pwd 打开（刷新、粘贴地址），历史里没有可退的：
-          // 就地把路径换掉回聊天。
+          // 通过刷新或直接访问 /change-pwd 打开时无前置应用内历史记录，使用 replace 方式导航回当前会话或根路径。
           setView('chat');
           void navigate(activeId === null ? '/' : `/chat/${activeId}`, {
             replace: true,
@@ -463,8 +447,8 @@ function ChatApp() {
     );
   }
 
-  // 已登录却站在 /login、或站在即将被归位效果送走的地址（不带 id 的 /chat、未知路径）：
-  // 效果马上会把地址送去该去的地方，先放个占位，别闪现一帧聊天框。
+  // 已登录状态下当前路径仍为 /login、不带 ID 的 /chat 或其他待重定向的未知路径时，
+  // 路由规范化 useEffect 即将执行跳转，此处先渲染背景占位容器以避免闪现一帧聊天主界面。
   if (location.pathname !== '/' && chatIdFromPath(location.pathname) === null) {
     return <div className="h-full bg-stone-100" />;
   }

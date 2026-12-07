@@ -12,7 +12,7 @@ export type HistoryMessage = {
   feedback?: FeedbackValue;
 };
 
-/** 一场会话的完整线程。服务器已经把正在写的那一轮接在历史后面了。 */
+/** 获取指定会话的完整消息列表；若存在正在生成的轮次，服务端已将其追加在历史消息末尾。 */
 export async function readMessages(sessionId: string): Promise<Message[]> {
   const body = await requestJson(`/api/sessions/${sessionId}/messages`);
   if (!isHistoryPage(body)) {

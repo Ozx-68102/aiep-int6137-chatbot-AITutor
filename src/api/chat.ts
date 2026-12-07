@@ -2,26 +2,26 @@ import {ApiError, isRecord, readFailure} from './http.ts';
 import {probePartial} from './partial.ts';
 
 /**
- * 流式回答的空闲超时（毫秒）：读取循环连续这么久没收到任何字节就中止。
- * 判定放在 reader.read() 返回的原始层面——任何分块都算连接还活着，包括
- * 服务器的 ": ping" 心跳注释帧，不等解析出内容帧。中止之后走既有的中断
- * 恢复语义（aborted/interrupted 分支），不新造状态。
+ * 流式响应的空闲超时时间（毫秒）：读取循环在此时长内未收到任何字节则主动中止连接。
+ * 空闲判定位于 reader.read() 原始字节层，收到任意数据块（含服务端的 ": ping" 心跳注释帧）
+ * 即视为连接存活并重置计时，无需等待解析出业务内容帧。超时中止后复用现有的中断恢复分支
+ * （aborted 或 interrupted）。
  */
 const streamIdleTimeoutMs = 60000;
 
 export type ReplyOutcome =
-  /** done 帧说 completed，或（旧后端兼容期）收到了 [DONE]：这一轮写完了。 */
+  /** 收到 status 为 completed 的 done 事件帧，或在兼容旧版服务端时收到 [DONE]：本轮生成已完成。 */
   | 'completed'
   /**
-   * 真断流（结局帧和 [DONE] 都没收到），或 done 帧说 failed。页面走恢复
-   * 流程问「还在写吗」并按数据库核对并修正：失败脚注和重试按钮由消息上的标志驱动。
+   * 流传输异常中断（未收到 done 事件帧与 [DONE]），或 done 事件帧返回 failed。
+   * 前端随后触发恢复流程探测服务端生成状态并与数据库记录同步，消息气泡的失败脚注和重试按钮由消息状态字段驱动。
    */
   | 'interrupted'
-  /** 请求没有生效，服务器那边根本没有这一轮，可以安全重发。 */
+  /** 请求未在服务端生效，服务端不存在该轮次记录，可安全重发。 */
   | 'not-started'
-  /** 用户按了停止，这一轮就此打住。 */
+  /** 用户主动停止生成，本轮请求已中止。 */
   | 'aborted'
-  /** 这场会话已经有一轮在写，这一次没发出去。 */
+  /** 当前会话已有正在生成的轮次，本次请求被拒绝（HTTP 409）。 */
   | 'busy';
 
 export async function streamReply(
@@ -37,7 +37,7 @@ export async function streamReply(
   if (outcome !== 'not-started') {
     return outcome;
   }
-  // 服务器说没有这一轮，说明请求没有生效，重发一次不会生成两遍。
+  // 服务端确认该轮次尚未启动，重发请求不会造成重复生成。
   return deliverReply(chatId, message, turnId, onDelta, signal, retryOf, onProgress);
 }
 
@@ -50,10 +50,9 @@ async function deliverReply(
   retryOf?: string,
   onProgress?: (name: string, status: string) => void,
 ): Promise<ReplyOutcome> {
-  // 空闲超时要有自己的中止控制器。不用 AbortSignal.any 把外部信号和超时
-  // 合成一个：它需要 Chrome 116+/Safari 17.4+，超出 Vite 默认支持基线，
-  // 而打包器垫不平浏览器原生接口。外部信号原样转发到这个控制器上，行为
-  // 完全不变：两种来源都能中止请求和读取循环。
+  // 为空闲超时创建独立的 AbortController。此处不使用 AbortSignal.any 合并外部信号与超时信号，
+  // 因为该 API 要求 Chrome 116+ / Safari 17.4+，超出 Vite 默认浏览器兼容基线，且打包器不提供
+  // 浏览器原生 API 的 polyfill。将外部 abort 事件转发至内部控制器即可使两种来源均能中止请求与读取循环。
   const controller = new AbortController();
   const forwardAbort = () => {
     controller.abort();
@@ -72,8 +71,8 @@ async function deliverReply(
         method: 'POST',
         credentials: 'include',
         headers: {'Content-Type': 'application/json'},
-        // 请求体不带 locale：后端的 ChatRequest 已经删掉这个字段，
-        // 报错文案的三语化由前端按状态码映射负责（src/api/failure.ts）。
+        // 请求体不携带 locale：后端 ChatRequest 不接收该字段，
+        // 错误提示的多语言映射由前端按 HTTP 状态码处理（见 src/api/failure.ts）。
         body: JSON.stringify({message, chatId, turnId, retryOf}),
         signal: controller.signal,
       });
@@ -85,11 +84,11 @@ async function deliverReply(
     }
 
     if (response.status === 409) {
-      // 同一场会话已经有一轮在写。这一次没发出去，页面把问题放回输入框。
+      // 当前会话已有正在生成的轮次，本次请求未执行，调用方会将提问内容恢复至输入框。
       return 'busy';
     }
     if (!response.ok) {
-      // 会话类 401 把 reason 一起带上：一路透传到 sendQuestion 的统一出口。
+      // 会话失效返回的 401 响应携带 reason 字段，透传至 sendQuestion 的鉴权错误处理分支。
       const failure = await readFailure(response);
       throw new ApiError(response.status, failure.detail, failure.reason, failure.code);
     }
@@ -106,31 +105,30 @@ async function deliverReply(
         controller,
       );
       if (result.turnDone !== null) {
-        // 收到 done 帧：这一轮的结局随流明说，以它为准（authoritative）。
-        // done 帧是即时判断，服务器的数据库是最终事实：失败后服务器与上游核对并修正，
-        // 可能把存档改成 completed，页面不等待也不回改；刷新以后以数据库为准
-        // （/messages 消息上的标志）。
+        // 收到 done 事件帧：由 SSE 流事件直接返回轮次终态，当前轮次以其为准。
+        // done 事件帧反映流结束时刻的即时判定，服务端数据库记录为最终持久化状态；
+        // 流失败后服务端可能与上游核对并将记录修正为 completed，前端不阻塞等待，刷新后以 /messages 返回的状态标志为准。
         return outcomeFromTurnDone(result.turnDone);
       }
       if (result.streamEnd) {
-        // 没收到 done 帧但收到了 [DONE]（旧后端兼容期）：照旧当写完了。
+        // 未收到 done 事件帧但收到 [DONE]（兼容旧版服务端）：按生成完成处理。
         return 'completed';
       }
-      // 流断掉且 done、[DONE] 都没收到：真断流，交给恢复流程去问服务器。
+      // 流连接断开且未收到 done 事件帧与 [DONE]：判定为流传输中断，交由恢复流程探测服务端状态。
       return 'interrupted';
     } catch {
       if (signal?.aborted) {
         return 'aborted';
       }
-      // 空闲超时中止的进入下面两条既有分支：收到过内容算断流（interrupted），
-      // 一点内容都没有就去问服务器这一轮的下落，不新造状态。
+      // 空闲超时或读取异常时复用现有分支：已收到部分增量内容时按流中断（interrupted）处理；
+      // 未收到任何内容时探测服务端该轮次的实际状态。
       if (delivered) {
         return 'interrupted';
       }
       return await outcomeAfterFailure(chatId);
     }
   } finally {
-    // 清掉外部信号上的转发监听，别让它跨请求泄漏。
+    // 移除外部 AbortSignal 上的事件监听器，防止跨请求内存泄漏。
     if (signal !== undefined) {
       signal.removeEventListener('abort', forwardAbort);
     }
@@ -138,29 +136,27 @@ async function deliverReply(
 }
 
 /**
- * 连接断了的时候问服务器：这一轮还在写吗。
- * 明确说没在写（404）→ 请求没有生效，或这一轮已经有了最终结果：带同一个 turn_id
- * 重发一次是安全的——服务器按编号幂等（已有最终结果的轮次返回空流），不会生成
- * 两遍；还在写 / 问不到服务器 → 不知道或没写完，一律不重发，免得生成
- * 两遍，结局交给恢复流程按数据库核对并修正；会话死了（401）→ 抛出，
- * 走发送流程既有的 401 出口（见下面函数体里的注释）。
+ * 请求失败或流未产出内容就断开时，调用 partial 接口探测服务端是否仍在生成该轮回复：
+ * - 返回 404（idle）：请求未生效或该轮次已结束。服务端按 turn_id 保证幂等（已结束的轮次返回空流），
+ *   携带同一 turn_id 重发一次不会触发重复生成。
+ * - 返回 200（streaming）或网络不可达（unreachable）：服务端仍在生成或状态未知，不重发请求以避免重复生成，
+ *   交由恢复流程轮询并与数据库记录同步。
+ * - 返回 401（unauthorized）：登录会话已失效，直接抛出异常交由上层鉴权错误处理流程接管。
  */
 async function outcomeAfterFailure(chatId: string): Promise<ReplyOutcome> {
   const probe = await probePartial(chatId);
   if (probe.kind === 'unauthorized') {
-    // 401 是服务器明确说会话死了，不是「问不到服务器」的网络问题。原样抛出，
-    // 沿 streamReply 传回 use-turn-engine 的 sendQuestion 的 catch——那里已有
-    // 完整的 401 处理（把这句提问存起来 + 统一出口 onAuthError）。在这里忽略
-    // 归成 interrupted，会话过期就会被错报成连接问题，走连接横幅。
+    // HTTP 401 表示登录会话已失效，原样抛出 ApiError 至 use-turn-engine 的 sendQuestion catch 分支，
+    // 由其保存未发送提问并调用 onAuthError；若归入 interrupted 会被误判为网络连接异常。
     throw probe.error;
   }
   return probe.kind === 'idle' ? 'not-started' : 'interrupted';
 }
 
 type StreamResult = {
-  /** 收到过 data: [DONE]（中继走完）。 */
+  /** 是否收到 data: [DONE] 结束标记。 */
   streamEnd: boolean;
-  /** 收到过 event: done 帧的结局（authoritative）；没收到就是 null。 */
+  /** event: done 事件帧携带的轮次终态；未收到时为 null。 */
   turnDone: TurnDone | null;
 };
 
@@ -180,22 +176,21 @@ async function readStream(
   let buffer = '';
   let streamEnd = false;
   let turnDone: TurnDone | null = null;
-  // 空闲超时：到点还没收到任何字节就中止这条流，读取循环随之抛出、进入
-  // 调用方既有的中断恢复分支。定时器在 finally 里清掉，防泄漏。
+  // 空闲超时定时器：超时未收到任何字节时中止当前流，使读取循环抛出异常并进入
+  // 调用方的中断恢复分支；定时器在 finally 块中清理。
   let idleTimer = window.setTimeout(() => {
     controller.abort();
   }, streamIdleTimeoutMs);
   try {
     for (;;) {
       const {done, value} = await reader.read();
-      // 读到任何数据（内容分块、心跳注释帧、流结束）都算连接还活着：
-      // 重置空闲定时器。
+      // 收到任意数据（内容分块、心跳注释帧或流结束信号）即表明连接存活，重置空闲超时定时器。
       window.clearTimeout(idleTimer);
       idleTimer = window.setTimeout(() => {
         controller.abort();
       }, streamIdleTimeoutMs);
       buffer += decoder.decode(value, {stream: !done});
-      // 事件边界同时认 \n\n 和 \r\n\r\n。
+      // SSE 事件分隔符同时兼容 \n\n 与 \r\n\r\n。
       const parts = buffer.split(/\r?\n\r?\n/);
       if (done) {
         buffer = '';
@@ -208,15 +203,14 @@ async function readStream(
             streamEnd = true;
           }
           if (piece.kind === 'done') {
-            // done 帧不参与 delivered/内容：它只说结局。一条流至多一帧，
-            // 万一多帧（防御）以最后一帧为准。
+            // done 事件帧仅传递轮次终态，不计入正文增量（delivered）；若出现多帧则以最后一帧为准。
             turnDone = piece.turn;
           }
           if (piece.kind === 'text') {
             onDelta(piece.text);
           }
           if (piece.kind === 'progress') {
-            // 进度帧不算 delivered，不参与结局判定。
+            // 进度事件帧不计入正文增量（delivered），也不参与轮次终态判定。
             onProgress?.(piece.name, piece.status);
           }
         }
@@ -234,15 +228,15 @@ async function readStream(
 type StreamPiece =
   | {kind: 'text'; text: string}
   | {kind: 'progress'; name: string; status: string}
-  /** data: [DONE]：中继走完。 */
+  /** data: [DONE] 流结束标记。 */
   | {kind: 'stream-end'}
-  /** event: done 命名事件：这一轮的结局随流明说。 */
+  /** event: done 命名事件：由 SSE 流事件直接返回轮次终态。 */
   | {kind: 'done'; turn: TurnDone};
 
 /**
- * event: done 帧的 data：这一轮的结局随流明说（authoritative）。
- * reason 词汇固定：stop（用户按停）、upstream（上游失败）、
- * internal（服务器这边出错）；正常写完为 null。
+ * event: done 事件帧的载荷数据，由 SSE 流事件直接返回轮次终态。
+ * reason 取值固定为 stop（用户主动停止）、upstream（上游请求失败）或
+ * internal（服务端内部异常）；正常完成时为 null。
  */
 export type TurnDone = {
   turnId: string;
@@ -252,9 +246,8 @@ export type TurnDone = {
 };
 
 /**
- * done 帧 → 页面结局：completed 是写完了；aborted 是用户按了停止；
- * failed 映射成 interrupted，保留页面的「可重试」语义——恢复流程随后
- * 按数据库核对并修正，失败脚注和重试按钮由消息上的标志驱动。
+ * 将 done 事件帧状态映射为前端轮次结果：completed 对应生成完成，aborted 对应用户停止，
+ * failed 映射为 interrupted 以触发恢复核对流程并保留重试入口，失败脚注与重试按钮由消息状态字段驱动。
  */
 function outcomeFromTurnDone(turn: TurnDone): ReplyOutcome {
   if (turn.status === 'completed') {
@@ -267,14 +260,12 @@ function outcomeFromTurnDone(turn: TurnDone): ReplyOutcome {
 }
 
 /**
- * 把一个事件拆成片段列表。先扫 `event:` 行取事件名：progress 命名事件把
- * data 解析成节点名和状态词；done 命名事件把 data 解析成这一轮的结局
- * （TurnDone）；其他非空事件名的 data 整个忽略（给将来别的命名事件留位）；
- * 没有 event: 行时按无名事件认 data。
+ * 将单个 SSE 事件块解析为片段列表。首先扫描 `event:` 行提取事件名：
+ * progress 事件将 data 解析为节点名称与执行状态；done 事件将 data 解析为轮次终态（TurnDone）；
+ * 其他未知命名事件的载荷直接忽略；不含 `event:` 行时按默认数据帧解析 data。
  *
- * 按 SSE 规范，同一事件里多条 data 行先用 \n 连成一帧再解析；连起来解析
- * 不出来时退回逐行认：坏的行丢掉，其余的行（可能有 [DONE]）照常处理——
- * 一帧坏 JSON 只拖累它自己。
+ * 按照 SSE 规范，同一事件内的多条 data 行先以 \n 拼接为完整载荷再解析；
+ * 若整体解析失败则回退为逐行解析，丢弃格式损坏的行并继续处理其余有效行（如 [DONE]）。
  */
 function piecesFromEvent(event: string): StreamPiece[] {
   const dataLines: string[] = [];
@@ -282,7 +273,7 @@ function piecesFromEvent(event: string): StreamPiece[] {
   for (const rawLine of event.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line.startsWith('event:')) {
-      // SSE 规范里后出现的 event: 行覆盖事件名缓冲区：认最后一条。
+      // 按 SSE 规范，后出现的 event: 行覆盖先前的事件名，取最后一条。
       eventName = line.slice('event:'.length).trim();
       continue;
     }
@@ -300,14 +291,14 @@ function piecesFromEvent(event: string): StreamPiece[] {
       const piece = turnDoneFromData(dataLines.join('\n'));
       return piece === null ? [] : [piece];
     }
-    // 未知的命名事件：data 整帧忽略。
+    // 未知命名事件，忽略整帧数据。
     return [];
   }
   if (dataLines.length === 0) {
     return [];
   }
   if (dataLines.length === 1) {
-    // 上面刚判过 dataLines.length === 1，首元素必然存在
+    // 前置条件已确认 dataLines.length === 1，首元素必然存在。
     const piece = pieceFromData(dataLines[0]!);
     return piece === null ? [] : [piece];
   }
@@ -326,8 +317,8 @@ function piecesFromEvent(event: string): StreamPiece[] {
 }
 
 /**
- * 认一帧 progress 的 data：JSON 里的 name 和 status 都必须是字符串，
- * 否则（包括解析失败）整个忽略这一帧。
+ * 解析 progress 事件帧的 data 载荷：要求 JSON 对象中的 name 与 status 均为字符串，
+ * 格式不符或 JSON 解析失败时忽略该帧。
  */
 function progressFromData(data: string): StreamPiece | null {
   try {
@@ -340,16 +331,14 @@ function progressFromData(data: string): StreamPiece | null {
       return {kind: 'progress', name: payload.name, status: payload.status};
     }
   } catch {
-    // 这一帧的 JSON 是坏的，整个忽略。
+    // JSON 解析失败，忽略该帧。
   }
   return null;
 }
 
 /**
- * 认一帧 done 的 data：turn_id 必须是字符串，status 必须是三个结局词之一，
- * bytes_sent 必须是数字，reason 必须是 null 或字符串（缺失按 null）；
- * 任何一个字段不合就把这一帧整个忽略——坏帧宁可丢掉，也不能解出一个
- * 错误的结局。
+ * 解析 done 事件帧的 data 载荷：要求 turn_id 为字符串，status 为三种合法终态之一，
+ * bytes_sent 为数值，reason 为字符串或 null（缺省视为 null）；任一字段不符合约束或解析失败时忽略该帧。
  */
 function turnDoneFromData(data: string): StreamPiece | null {
   try {
@@ -372,12 +361,12 @@ function turnDoneFromData(data: string): StreamPiece | null {
     }
     return {kind: 'done', turn: {turnId, status, reason: reason ?? null, bytesSent}};
   } catch {
-    // 这一帧的 JSON 是坏的，整个忽略。
+    // JSON 解析失败，忽略该帧。
     return null;
   }
 }
 
-/** 认一帧 data：[DONE] 是收尾，JSON 是一段增量；解析失败就丢掉这一帧。 */
+/** 解析默认数据帧：[DONE] 解析为流结束标记，JSON 解析为文本增量；解析失败时忽略该帧。 */
 function pieceFromData(data: string): StreamPiece | null {
   if (data === '[DONE]') {
     return {kind: 'stream-end'};
@@ -388,7 +377,7 @@ function pieceFromData(data: string): StreamPiece | null {
       return {kind: 'text', text: content};
     }
   } catch {
-    // 这一帧的 JSON 是坏的，丢掉。
+    // JSON 解析失败，忽略该帧。
   }
   return null;
 }

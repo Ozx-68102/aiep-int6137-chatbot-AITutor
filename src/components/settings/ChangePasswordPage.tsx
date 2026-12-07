@@ -6,30 +6,26 @@ import {htmlLang, type Locale} from '../../type/locale.ts';
 import {PasswordStrength} from './PasswordStrength.tsx';
 import {allowedChars, MAX_PASSWORD_LENGTH, passwordRejected} from './password-strength.ts';
 
-/** 聊天侧（学生）账号的密码最小长度：跟后端 min_length_for_role('chat') 同一道门槛。 */
+/** 聊天侧（学生）账号密码最小长度，与后端 min_length_for_role('chat') 的密码策略限制保持一致。 */
 const MIN_PASSWORD_LENGTH = 6;
 
 /**
- * 修改密码，独立的一页，不是弹窗：弹窗点一下背景就关，密码输一半全丢
- * （密码框的内容也不进草稿缓存，无法恢复）。页面没有背景可误点，
- * 离开只有「取消」按钮这一条显式的路。
+ * 修改密码独立页面：采用整页视图，避免弹窗模式下误触遮罩层导致已输入的密码丢失
+ * （密码输入框内容不写入本地缓存，关闭后无法恢复），仅通过页面内的取消按钮显式离开。
  *
- * 组件随页面切换整个卸载后重新挂载，三个输入框天然清空，不用手写清理逻辑。
+ * 组件随路由切换卸载与重新挂载，三个密码输入框在进入页面时自动保持初始空值，无需手动重置。
  *
- * 三个密码框右侧各有一个「显示密码」开关：点一下明文显示（图标换成睁开的
- * 眼睛），再点一下恢复掩码。选点按切换而不是长按显示：键盘和触屏都能用，
- * 也不用一直按着。
+ * 三个密码框右侧均配有明文切换按钮，点击切换明文显示与掩码隐藏，兼容键盘操作与触屏点击。
  *
- * 两种模式走两条 URL、两副面孔（2026-11 拆分，维护者决定）：强制改密
- * （/force-change-pwd，重置密码后的闸门）标题「设置新密码」、顶部挂一条
- * 说明横幅解释为什么被拦；自助改密（/change-pwd，从设置进来）标题
- * 「修改密码」。退出按钮的文案也分开：强制模式的「放弃本次登录」是放弃
- * 这条受限会话回登录页（use-auth-flow 的 cancelGatedLogin）；普通模式的
- * 「取消」返回来路。同一个表单本体两处共用，区别只在这几处文案与横幅。
+ * 组件支持两种路由模式：
+ * 1. 强制修改密码拦截页（/force-change-pwd）：标题为「设置新密码」，顶部展示说明横幅提示初始或临时密码需先修改，
+ *    退出按钮文案为「放弃本次登录」，点击后注销当前受限会话并返回登录页（use-auth-flow 的 cancelGatedLogin）。
+ * 2. 自助修改密码页（/change-pwd，从个人资料进入）：标题为「修改密码」，退出按钮为「取消」并返回上一视图。
+ * 两种模式共用同一表单主体，仅标题、顶部横幅与退出按钮文案不同。
  *
- * 提交反馈（2026-11 补）：点击后按钮禁用加转圈直到请求完成；成功先就地
- * 亮一条「密码已修改」的提示（success），片刻后由 App 收尾跳登录；失败就地
- * 显示错误。成功期间按钮保持禁用，跳转不会被第二次提交打断。
+ * 提交状态反馈：点击提交后禁用按钮并显示加载指示器直至请求结束；修改成功后先在页内展示
+ * 「密码已修改」提示（success 状态），期间保持按钮禁用以防重复提交，随后由上层应用跳转至登录页；
+ * 修改失败则在页内直接展示错误原因。
  */
 export function ChangePasswordPage({
   locale,
@@ -45,34 +41,34 @@ export function ChangePasswordPage({
   username: string | null;
   error: string | null;
   busy: boolean;
-  /** 改密已生效：顶部亮成功提示、按钮保持转圈，等 App 收尾跳登录。 */
+  /** 修改密码请求已成功：顶部展示成功提示并保持按钮加载状态，等待上层应用跳转至登录页。 */
   success?: boolean | undefined;
   onSubmit: (oldPassword: string, newPassword: string, confirmPassword: string) => Promise<void>;
   onCancel?: (() => void) | undefined;
-  /** 强制模式：顶部挂说明横幅；「放弃本次登录」＝放弃这条受限会话，由调用方的 onCancel 给。 */
+  /** 强制修改密码模式：顶部展示说明横幅，退出按钮改为「放弃本次登录」，点击后由 onCancel 注销当前受限会话。 */
   forced?: boolean | undefined;
 }) {
   const text = translations[locale];
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  // 三个密码框各自的「显示密码」开关：点一下明文显示，再点一下恢复掩码。
+  // 三个密码框各自的明文显示开关状态。
   const [oldShown, setOldShown] = useState(false);
   const [newShown, setNewShown] = useState(false);
   const [confirmShown, setConfirmShown] = useState(false);
   const [gateError, setGateError] = useState<string | null>(null);
   const working = busy || success;
   const blocked = working || oldPassword === '' || newPassword === '' || confirmPassword === '';
-  // 门槛错误优先于可能残留的服务端错误：它是最近一次提交尝试的结果。
+  // 客户端前置校验错误优先于先前残留的服务端错误，对应最近一次提交尝试的结果。
   const shownError = gateError ?? error;
-  // 门槛错误和连接保底文案都是本地三语文案，按界面语言标注；其余的服务端
-  // 消息（detail）固定是简体中文，标 zh-Hans 让浏览器按中文字体渲染。
+  // 客户端前置校验错误直接使用当前界面的 htmlLang[locale]；服务端与网络错误的 lang 属性
+  // 由 errorLang 判定，命中本地化词条时标为 htmlLang[locale]，回退至后端简中 detail 时标为 zh-Hans。
   const shownErrorLang =
     shownError === gateError || shownError === null
       ? htmlLang[locale]
       : errorLang(shownError, locale);
 
-  // 密码框右侧的「显示密码」开关。type=button：别把表单提交带出去。
+  // 密码框右侧的明文显示切换按钮，显式指定 type="button" 以防触发表单提交。
   function revealToggle(shown: boolean, toggle: () => void) {
     return (
       <button
@@ -97,11 +93,11 @@ export function ChangePasswordPage({
         className="card w-full max-w-sm border border-base-300 bg-base-100"
         onSubmit={(event) => {
           event.preventDefault();
-          // busy 时按钮已经禁用，这里再挡一道，防双击。
+          // blocked 为真时提交按钮已禁用，此处再次拦截以防重复提交。
           if (blocked) {
             return;
           }
-          // 客户端硬门槛：本地就能判定的拒绝，不发请求；文案按语言本地化。
+          // 客户端前置校验：在本地拦截不符合长度或命中弱口令的输入，不发起网络请求，提示文案按当前语言本地化。
           const rejected = passwordRejected(newPassword, MIN_PASSWORD_LENGTH);
           if (rejected === 'tooShort') {
             setGateError(
@@ -122,8 +118,8 @@ export function ChangePasswordPage({
             {forced ? text.setNewPassword : text.changePassword}
           </h1>
           {success ? (
-            // 改密成功：就地先亮一条提示再收尾跳登录。白底黑字，语义色只在
-            // 图标上（docs/UI_WARNINGS.md）；role=status 让读屏也报得出「成了」。
+            // 修改密码成功：在跳转至登录页前先展示成功状态提示。遵循 docs/UI_WARNINGS.md 采用白底深色字，
+            // 仅图标使用成功语义色；设置 role="status" 以便屏幕阅读器播报结果。
             <div className="alert bg-base-100" role="status">
               <CircleCheck className="size-5 shrink-0 text-success" aria-hidden="true" />
               <span className="min-w-0 flex-1 wrap-break-word" lang={htmlLang[locale]}>
@@ -131,8 +127,8 @@ export function ChangePasswordPage({
               </span>
             </div>
           ) : forced ? (
-            // 强制模式的说明横幅：说清楚为什么被拦在这里。白底黑字，
-            // 语义色只在图标上（docs/UI_WARNINGS.md）。
+            // 强制修改密码模式的顶部说明横幅：提示用户当前使用的是初始或临时密码，需先完成修改。
+            // 样式遵循 docs/UI_WARNINGS.md，采用白底深色字配警告色图标。
             <div className="alert bg-base-100" role="status">
               <TriangleAlert className="size-5 shrink-0 text-warning" aria-hidden="true" />
               <span className="min-w-0 flex-1 wrap-break-word" lang={htmlLang[locale]}>
@@ -195,9 +191,9 @@ export function ChangePasswordPage({
             </p>
           ) : null}
           <div className="card-actions justify-end">
-            {/* 退出按钮两种模式都有、文案分开：普通模式「取消」返回来路；
-                强制模式「放弃本次登录」作废受限会话回登录页（cancelGatedLogin）。
-                提交中/成功期间禁用——别把进行中的流程打断。 */}
+            {/* 退出按钮在两种模式下显示不同文案：普通模式为「取消」并返回上一页；
+                强制模式为「放弃本次登录」，注销受限会话并返回登录页（cancelGatedLogin）。
+                请求进行中或修改成功等待跳转期间禁用该按钮，避免中断流程。 */}
             {onCancel === undefined ? null : (
               <button
                 type="button"
@@ -208,8 +204,7 @@ export function ChangePasswordPage({
                 {forced ? text.abandonLogin : text.cancel}
               </button>
             )}
-            {/* 提交按钮：点击即禁用加转圈直到请求完成（维护者 2026-11 要求的
-                最低反馈——不能让用户面对一个毫无反应的按钮连点两次）。 */}
+            {/* 提交按钮：提交期间禁用并显示加载指示器，提供即时交互反馈并防止重复点击。 */}
             <button
               type="submit"
               className="btn btn-primary"

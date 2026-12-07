@@ -1,9 +1,9 @@
-"""会话状态通道：GET /api/events，服务器主动推「你的登录态没了」。
+"""会话状态推送路由：GET /api/events，通过 SSE 向客户端主动推送登录态变更与失效事件。
 
-协议按 docs/ACCOUNT_MANAGEMENT.md「会话状态通道」一节的设计：
-SSE 命名事件 state，传的是当前状态，连上就先推一次，断线期间错过
-推送的客户端重连时直接补齐。总线放在 server/pushbus.py，用进程内存
-实现，依赖单 worker 运行规定。
+协议定义见 docs/ACCOUNT_MANAGEMENT.md「会话状态通道」一节：
+使用 SSE 命名事件 state 下发当前登录状态；连接建立后立即下发一次初始状态帧，
+以便断线重连的客户端即时同步最新状态。底层进程内事件总线位于 server/pushbus.py，
+基于单 worker 部署前提运行。
 """
 
 import asyncio
@@ -25,14 +25,12 @@ logger = logging.getLogger("server.routes.events")
 
 router = APIRouter()
 
-# 心跳照聊天流同款规矩（streaming/sse.py 的 HEARTBEAT_SECONDS）：15 秒
-# 没有动静就发一帧 SSE 注释帧 ": ping"，防中间代理切断空闲连接。数值在
-# 本模块自持、不从 streaming 域 import：那边是聊天中继的模块，一条
-# 只发心跳的通道不该跟它跨域耦合。
+# 空闲心跳间隔（与聊天流 streaming/sse.py 的 HEARTBEAT_SECONDS 保持相同周期）：
+# 15 秒无业务事件时下发一帧 SSE 注释帧 ": ping"，防止反向代理因空闲超时关闭长连接。
+# 常量在本模块内独立维护，避免与聊天流中继模块产生跨职责依赖。
 _HEARTBEAT_SECONDS = 15.0
 
-# 每个 reason 配的一句话。前端可以只用 reason 配自己的文案，message 是
-# 服务器给的建议文案（设计稿的示例帧就带着 message）。
+# 各失效原因对应的默认中文提示文本；前端可依据 reason 映射多语言文案，或展示 message。
 _MESSAGES: dict[str, str] = {
     pushbus.REASON_EXPIRED: "会话已过期，请重新登录",
     pushbus.REASON_PASSWORD_CHANGED: "密码已修改，所有设备已退出登录，请重新登录",
@@ -42,10 +40,10 @@ _FALLBACK_MESSAGE = "登录状态已失效，请重新登录"
 
 
 def _state_frame(payload: dict) -> str:
-    """跟前端钉死的命名事件帧：event: state + JSON 载荷。
+    """构造与前端约定的 SSE 状态事件帧：event: state 加紧凑格式 JSON 载荷。
 
-    与聊天流的进度/结局帧同款风格（streaming/framing.py）：命名事件、
-    紧凑分隔符、ensure_ascii=False。
+    序列化格式与聊天流命名事件帧（streaming/framing.py）保持一致：
+    使用紧凑分隔符且设置 ensure_ascii=False。
     """
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return f"event: state\ndata: {data}\n\n"
@@ -55,40 +53,36 @@ def _state_frame(payload: dict) -> str:
 async def account_events(
     login_cookie: Annotated[str | None, Cookie(alias=COOKIE_NAME)] = None,
 ) -> StreamingResponse:
-    """SSE 长连接：这个账号的登录态变化由服务器推到这里。
+    """账号登录态 SSE 长连接端点：向客户端实时推送当前账号的会话有效性与失效原因。
 
-    鉴权与其它账号级端点一致（复用 account_from_cookie）：没带 cookie
-    是 401（不带 reason）；带了 cookie 但令牌不认识/已过期/被吊销是
-    401 + reason=expired（会话类 401 语义，errors.py）；role 不是
-    chat 是 403。
+    鉴权逻辑与其他聊天端账号级接口一致（复用 account_from_cookie）：
+    未携带 cookie 返回 401（无 reason）；携带了无效、已过期或已吊销的令牌返回
+    401 加 reason=expired（见 errors.py）；账号角色非 chat 返回 403。
 
-    前端契约（前端实现另线跟进，契约以此为准）：
+    前后端交互协议约定：
 
-    - 建立连接：页面进入「已登录」态后 ``new EventSource("/api/events")``，
-      同源请求自动带 cookie，不用也不能另设请求头。
-    - 连上后的第一帧必是 ``event: state`` + ``data: {"valid":true,
-      "account":用户名}``，收到即建立连接成功。
-    - 要动作的是 ``event: state`` + ``data: {"valid":false,"reason":…,
-      "message":…}``：收到就进入「留在原页面的过期状态」——与收到带 reason 的
-      401 时同一套行为（会话、消息、草稿原地保留，输入区禁用、挂常驻
-      警示条，见 docs/CHAT_PAGE_BEHAVIOR.md）。reason
-      词表：expired（令牌过期被清扫）/ password_changed（本账号改了
-      密码）/ admin_reset（控制台重置了密码）；message 是建议文案，
-      不认识的 reason 也按失效处理（拿 message 或自己的保底文案）。
-    - 推完 valid:false 服务器会主动结束这条流（一次登录态只坏一回）。
-      EventSource 随后自动重连——cookie 已死，重连会收到 401，
-      EventSource 对 401 不再重试、彻底关闭，这是预期行为，前端不用
-      管它，也不要手动无限重连；重新登录成功后新建一个 EventSource。
-    - 断网/服务器重启：EventSource 自动重连，重连成功先收到
-      {"valid":true}，天然完成状态补齐，前端不需要额外补状态。
-    - 心跳：15 秒无动静有一帧 SSE 注释帧 ``: ping``，EventSource
-      自动忽略。
+    - 建立连接：前端进入已登录状态后通过 ``new EventSource("/api/events")`` 建立连接，
+      同源请求自动携带登录 cookie，无需额外设置请求头。
+    - 初始状态帧：连接建立后的首帧固定为 ``event: state`` 与
+      ``data: {"valid":true,"account":<用户名>}``，确认通道已就绪。
+    - 登录态失效帧：当收到 ``event: state`` 与
+      ``data: {"valid":false,"reason":...,"message":...}`` 时，前端切换至
+      「会话过期时的原页保留状态」，处理逻辑与收到带 reason 的 HTTP 401 响应一致
+      （保留会话、消息与草稿，禁用发送并展示常驻提示，见 docs/CHAT_PAGE_BEHAVIOR.md）。
+      reason 取值包括 expired（令牌到期清扫）、password_changed（账号已修改密码）与
+      admin_reset（管理员在控制台重置了密码）；遇到未知 reason 值时同样按会话失效处理，
+      可使用帧内 message 字段或前端默认提示文案。
+    - 连接收尾与重连：服务端下发 valid:false 帧后主动关闭当前 SSE 流。浏览器 EventSource
+      随后触发自动重连，此时原登录 cookie 已失效，收到 HTTP 401 后按规范停止重试并关闭；
+      前端无需手动循环重连，待用户重新登录成功后创建新的 EventSource 实例即可。
+    - 网络闪断或服务重启恢复：EventSource 自动重连后首帧收到 ``{"valid":true,...}``，
+      即可确认登录态仍然有效。
+    - 空闲心跳：每 15 秒无事件时下发注释帧 ``: ping``，EventSource 自动忽略该行。
     """
-    # 鉴权丢线程：同步的 psycopg 不堵事件循环（与其它账号级端点一致）。
+    # 在线程池中执行同步数据库鉴权查询，避免阻塞异步事件循环。
     account_id, username = await asyncio.to_thread(_account_snapshot, login_cookie)
-    # 订阅放在生成器里、不放这里：生成器的 finally 才保证退订配对；
-    # 客户端在响应体开流之前就断开时，生成器根本不会启动，也就不留
-    # 悬空的订阅。
+    # 订阅注册延迟至异步生成器内部执行，确保由生成器的 finally 块成对执行退订；
+    # 若客户端在响应流开始消费前即断开连接，生成器不会启动，从而避免遗留未退订的队列。
     return StreamingResponse(
         _event_stream(account_id, username, login_cookie),
         media_type="text/event-stream",
@@ -97,10 +91,9 @@ async def account_events(
 
 
 def _account_snapshot(login_cookie: str | None) -> tuple[UUID, str]:
-    """鉴权的线程那半：cookie 换账号，把 id 和用户名带出来。
+    """在线程池中校验登录 cookie 并提取账号主键与用户名。
 
-    值在会话里就取好：db_session 退出时提交，ORM 对象随后过期，
-    出去再读属性会报错。
+    须在 db_session 关闭前提取标量属性返回，避免提交关闭后访问过期 ORM 实例报错。
     """
     with db_session() as session:
         account = account_from_cookie(session, login_cookie)
@@ -110,25 +103,21 @@ def _account_snapshot(login_cookie: str | None) -> tuple[UUID, str]:
 async def _event_stream(
     account_id: UUID, username: str, login_cookie: str | None
 ) -> AsyncIterator[str]:
-    """流本体：先发当前状态，再转发推送；哨兵或断开就收尾。
+    """SSE 事件流生成器：先发初始状态帧，再持续转发总线事件，收到哨兵或失效事件后退出。
 
-    订阅之后先复验一次令牌再发第一帧：复验通过发 valid:true
-    （设计稿：连上先发一次状态最要紧——重连补状态就靠它）；
-    复验不通过就发 valid:false（reason=expired）并结束流。
+    完成总线订阅后先二次复验登录令牌再发送首帧：复验通过则下发 valid:true 供重连客户端
+    确认有效状态；复验未通过则直接下发 valid:false（reason=expired）并关闭流。
     """
     queue, unsubscribe = pushbus.subscribe(account_id)
     try:
-        # 订阅完成后再复验一次令牌。鉴权快照在端点函数里做，订阅在
-        # 这里才建立，两步之间隔着时间：这段时间里发出的「登录态没了」
-        # 推送会因为队列还没挂上而错过。订阅在先、复验在后，两边就把
-        # 窗口关死了——复验不通过就如实发失效帧；复验通过，之后的任何
-        # 推送必然已经进队列。复验复用鉴权那份查询（_account_snapshot），
-        # 丢进线程跑，不堵事件循环。
+        # 消除鉴权与订阅之间的竞态窗口：端点入口鉴权与此处注册订阅之间存在时间差，
+        # 若该窗口期内恰好发生令牌吊销或过期清扫，事件推送将因队列尚未注册而丢失。
+        # 采用「先注册订阅、再二次复验令牌」即可闭合该窗口：复验未通过则立即下发失效帧，
+        # 复验通过则此后发生的任何吊销事件均已保证进入当前订阅队列。
         try:
             await asyncio.to_thread(_account_snapshot, login_cookie)
         except Exception:
-            # 令牌已过期/被吊销/不认识（account_from_cookie 抛 401）：
-            # 和收到过期推送同一待遇，如实发失效帧后结束流。
+            # 令牌已过期、已吊销或无效（抛出 401）：下发失效状态帧并结束流。
             yield _state_frame(
                 {
                     "valid": False,
@@ -142,28 +131,24 @@ async def _event_stream(
             try:
                 item = await asyncio.wait_for(queue.get(), _HEARTBEAT_SECONDS)
             except TimeoutError:
-                # 心跳注释帧。wait_for 超时会把 queue.get 原样取消重挂，
-                # Queue 的唤醒不直接交接条目，超时不会丢弃已入队的帧
-                # （与 streaming/sse.py 同理）。
+                # 下发空闲心跳注释帧。wait_for 超时仅取消当前等待器而不消费队列元素，
+                # 不会丢失已入队的事件帧（与 streaming/sse.py 机制相同）。
                 yield ": ping\n\n"
                 continue
             if item is None:
-                # 总线关闭哨兵（服务关停，pushbus.shutdown）：正常收尾，
-                # 流结束交给 EventSource 自动重连。
+                # 收到推送总线关停哨兵（pushbus.shutdown）：正常退出循环结束流，
+                # 由客户端 EventSource 后续执行自动重连。
                 break
             reason = item.get("reason")
             if reason is None:
-                # 契约里 reason 必是词表词，三个发布点都带着它。这里防
-                # 万一漏带：发 null 出去就违反了帧契约，按最稳妥的
-                # 「过期」处理并记一条警告。
+                # 防御性缺省处理：按协议约定发布点均带 reason，若缺失则回退为 expired。
                 logger.warning("推送载荷缺 reason，按 expired 处理")
                 reason = pushbus.REASON_EXPIRED
             message = _MESSAGES.get(reason, _FALLBACK_MESSAGE)
             yield _state_frame({"valid": False, "reason": reason, "message": message})
-            # 一次登录态只坏一回：推完「失效」就结束流（契约见端点
-            # docstring），不给已经死掉的登录态挂着一条活连接。
+            # 登录态失效事件下发后立即结束当前 SSE 流，不再维持已失效会话的长连接。
             break
     finally:
-        # 客户端断开（CancelledError）、哨兵、正常结束，条条路都要退订：
-        # 没有这个 finally，队列会越积越多（设计稿点名）。
+        # 无论因客户端断开连接（CancelledError）、收到关停哨兵还是下发失效帧退出，
+        # 均须在 finally 中执行退订以释放内存中的队列引用。
         unsubscribe()
