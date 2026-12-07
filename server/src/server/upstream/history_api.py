@@ -1,4 +1,4 @@
-"""历史的三个上游接口：records（分页读历史）、delete_item（删单条记录）、
+"""历史的三个上游接口：records（分页读历史）、delete_round（删一轮的记录）、
 delete_history（删整场会话）。
 
 方法是 HistoryApiMixin 上的，由 client.py 的 FastGPT 类组合使用；
@@ -58,20 +58,22 @@ class HistoryApiMixin:
 
         return _record_page(_read_body(response, "records"), "records")
 
-    async def delete_item(self, chat_id: UUID, content_id: str) -> bool:
-        """删掉这场会话里的某一条记录（软删除）。
+    async def delete_round(self, chat_id: UUID, turn_id: str) -> bool:
+        """删掉这场会话里某一轮的提问和回答（软删除）。
 
-        记录有两种编号：回答那一条的编号是我们给的（responseChatItemId），
-        提问那一条是 FastGPT 自己给的。重发一轮的时候两条都要删，
-        否则历史里会多出一遍问答。
+        v4.17.4 上同一轮的提问和回答共用一个编号，就是我们传的
+        responseChatItemId（本轮编号），按这个编号删一次，两条都删掉。
+        编号不存在时上游照样返回成功。参数只能放在 JSON 请求体里，
+        放在查询参数里上游回 400。
         """
         try:
-            response = await self._client.post(
-                join_url(self._base_url, "core/chat/item/delete"),
+            response = await self._client.request(
+                "DELETE",
+                join_url(self._base_url, "core/chat/record/delete"),
                 json={
                     "appId": self._app_id,
                     "chatId": str(chat_id),
-                    "contentId": content_id,
+                    "contentIds": [turn_id],
                 },
             )
         except httpx2.HTTPError as exc:
@@ -81,7 +83,7 @@ class HistoryApiMixin:
             logger.error("FastGPT 删除记录返回 %s", response.status_code)
             return False
         try:
-            body = _read_body(response, "delete_item")
+            body = _read_body(response, "delete_round")
         except FastGPTError:
             return False
         return isinstance(body, dict)

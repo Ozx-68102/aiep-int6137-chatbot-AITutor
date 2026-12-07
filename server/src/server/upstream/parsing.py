@@ -24,7 +24,7 @@ class FastGPTError(Exception):
     """上游调用失败。带上信息，让接到它的那行日志自己就能说清出了什么事。
 
     - step：哪一步失败，取 FastGPT 类里的方法名（"events"、"records"、
-      "feedback"、"delete_item"、"delete_history"）。
+      "feedback"、"delete_round"、"delete_history"）。
     - upstream_status：上游回的 HTTP 状态码；连不上、请求没发出去时是 None。
     - snippet：上游错误正文的开头一小段（截到 200 字符）。只放错误正文：
       请求头里带着 API key，绝不进异常文本；records 的成功正文带学生数据，

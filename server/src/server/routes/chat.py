@@ -14,7 +14,7 @@ from fastapi import APIRouter, Cookie, HTTPException, Response, status
 from fastapi.responses import StreamingResponse
 
 from server import chat_log
-from server.history import records_cache, session_records
+from server.history import records_cache
 from server.log import set_turn_context
 from server.reply_store import (
     claim_round,
@@ -32,7 +32,7 @@ from server.streaming.sse import empty_sse, sse_stream
 from server.streaming.turn import log_turn_summary, record_stopped_round, relay_turn
 from server.turn_status import ABORTED
 from server.types import ChatRequest
-from server.upstream import ChatRecord, FastGPT, FastGPTError, require_client
+from server.upstream import FastGPT, require_client
 
 logger = logging.getLogger("server.routes.chat")
 
@@ -44,61 +44,21 @@ _ROUND_BUSY = "这一场会话还有一轮在写，等它答完再发"
 async def _clear_failed_turn(
     chat_id: UUID,
     turn_id: UUID,
-    question: str,
     fastgpt: FastGPT,
 ) -> None:
     """删掉上一轮留下的记录。
 
     重发的是同一句提问，上游会再记一遍。不删的话，历史里就有两遍问答。
-    回答那一条的编号是我们给的（responseChatItemId），提问那一条要从记录里找。
+    上游同一轮的提问和回答共用我们给的本轮编号：答完的、半途被停的、
+    报错留下空回答的，按编号删一次都能清干净，也碰不到别的轮次。
     我们自己那一份也要一起删：不然页面上会看见两遍。
     """
-    # 删行之前先把这一轮的提问原文读出来：请求体里带的可能是新文字
-    # （编辑重发），只有表里的原文才能和上游的悬空提问记录对上。
-    stored_question = await asyncio.to_thread(chat_log.read_question, chat_id, turn_id)
-
     await asyncio.to_thread(chat_log.delete_round, chat_id, turn_id)
 
-    try:
-        records = await session_records(chat_id, fastgpt, cached=False)
-    except FastGPTError:
-        logger.warning("读不到上游记录，重发的这一轮删不掉旧的 %s", chat_id)
+    if not await fastgpt.delete_round(chat_id, str(turn_id)):
+        logger.warning("删不掉上游记录 %s", turn_id)
         return
-
-    # 文本比对优先用表里的原文；表里查不到（旧数据、写进数据库失败过）再退回
-    # 请求体的文字。
-    match_text = question if stored_question is None else stored_question
-    content_ids = _failed_turn_content_ids(records, str(turn_id), match_text)
-    for content_id in content_ids:
-        if not await fastgpt.delete_item(chat_id, content_id):
-            logger.warning("删不掉上游记录 %s", content_id)
-    if content_ids:
-        records_cache.pop(chat_id, None)
-
-
-def _failed_turn_content_ids(
-    records: list[ChatRecord],
-    turn_id: str,
-    question: str,
-) -> list[str]:
-    """要删的记录：回答（我们的编号）和它前面那条提问。"""
-    for index, record in enumerate(records):
-        if record.role != "assistant" or record.id != turn_id:
-            continue
-        ids = [record.id]
-        if index > 0 and records[index - 1].role == "user":
-            ids.append(records[index - 1].id)
-        return ids
-
-    # 回答没写下来（上游在写之前就断了）：提问那条还在。
-    # 只有它就是最后一条记录时才删：这一轮是最近的一轮，
-    # 失败以后用户又问了别的，那条记录就不是我们的，不能删。
-    if not records:
-        return []
-    last = records[-1]
-    if last.role == "user" and last.text.strip() == question.strip():
-        return [last.id]
-    return []
+    records_cache.pop(chat_id, None)
 
 
 @router.post("/api/chat")
@@ -181,17 +141,14 @@ async def chat(
 
     # 重发：把上一轮在上游留下的记录删掉，历史里才不会出现两遍问答。
     #
-    # 顺序变化说明：等叫停完成挪进了 relay_turn（登记提问之后、调上游
-    # 之前），响应头不再被压住。这一步删除因此发生在等待完成之前——
-    # 安全：叫停针对的是上一轮失败的生成，删的是历史记录，删记录碰不
-    # 到停止标记；必须守住的时序（新轮调上游之前叫停已完成）由
-    # relay_turn 里的等待保证。代价是上一轮若还被上游写着，这一删可能
-    # 没有删到（悬空提问只在它是最后一条时才删），上游历史里多留一条短
-    # 答案——原代码等待 7 秒超时放行时本来就是同样的并发情形，删除本来
-    # 就尽力而为（找不到就不删）。
+    # 这一步删除发生在 relay_turn 里等叫停完成之前，不压响应头。安全：
+    # 删记录碰不到停止标记；必须守住的时序（新轮调上游之前叫停已完成）
+    # 由 relay_turn 里的等待保证。上一轮还被上游写着也删得掉：上游开跑
+    # 前就把这一轮的两条记录建好了，收尾时只更新内容、不清删除标记
+    # （v4.17.4 源码 saveChat.ts 的 finalizeChatRound）。
     if body.retry_of is not None:
         try:
-            await _clear_failed_turn(body.chat_id, body.retry_of, body.message, fastgpt)
+            await _clear_failed_turn(body.chat_id, body.retry_of, fastgpt)
         except BaseException:
             # 删记录半路出错了（数据库读写在线程里，可能抛）：把刚抢下
             # 的这一轮退掉，别留下「登记了在写、任务却没建」的假占用，

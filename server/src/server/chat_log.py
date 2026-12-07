@@ -190,31 +190,6 @@ def read_messages(session_id: UUID) -> list[StoredMessage]:
         ]
 
 
-def read_question(session_id: UUID, turn_id: UUID) -> str | None:
-    """读出这一轮用户提问的文本。查不到或读数据库失败返回 None。
-
-    删轮之前用：重发时旧轮可能只在上游留下一条悬空提问记录，
-    请求体里带的可能是新文字（编辑重发），只有表里的原文才能和它对上。
-    要在 delete_round 删行之前调用，行删了就查不到了。
-
-    忽略数据库错误是有意的：这里是聊天重发路径，不是 HTTP 读端点，
-    读不到原文只是退化成「找不到悬空记录」，不该让重发整个失败。
-    如实上抛的读路径见 read_messages。
-    """
-    try:
-        with db_session() as session:
-            return session.scalar(
-                select(ChatMessage.text).where(
-                    ChatMessage.session_id == session_id,
-                    ChatMessage.turn_id == turn_id,
-                    ChatMessage.role == ROLE_USER,
-                )
-            )
-    except SQLAlchemyError:
-        logger.warning("会话记录读不出来 %s %s", session_id, turn_id, exc_info=True)
-        return None
-
-
 def has_turn(session_id: UUID, turn_id: UUID) -> bool:
     """这场会话的表里有没有这一轮（点赞点踩端点用）。
 
