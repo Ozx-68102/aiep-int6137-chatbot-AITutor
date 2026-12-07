@@ -230,35 +230,35 @@ export function MessageActions({
               <div className="tooltip tooltip-bottom" data-tip={likeLabel}>
                 <button
                   type="button"
-                  className="btn btn-ghost btn-square btn-xs"
+                  className={
+                    feedback === 'good'
+                      ? 'btn btn-neutral btn-square btn-xs'
+                      : 'btn btn-ghost btn-square btn-xs'
+                  }
                   aria-label={likeLabel}
                   aria-pressed={feedback === 'good'}
                   onClick={() => {
                     void vote('good');
                   }}
                 >
-                  <ThumbsUp
-                    className={
-                      feedback === 'good' ? 'size-3.5 fill-current text-primary' : 'size-3.5'
-                    }
-                    aria-hidden="true"
-                  />
+                  <ThumbsUp className="size-3.5" aria-hidden="true" />
                 </button>
               </div>
               <div className="tooltip tooltip-bottom" data-tip={dislikeLabel}>
                 <button
                   type="button"
-                  className="btn btn-ghost btn-square btn-xs"
+                  className={
+                    feedback === 'bad'
+                      ? 'btn btn-neutral btn-square btn-xs'
+                      : 'btn btn-ghost btn-square btn-xs'
+                  }
                   aria-label={dislikeLabel}
                   aria-pressed={feedback === 'bad'}
                   onClick={() => {
                     void vote('bad');
                   }}
                 >
-                  <ThumbsDown
-                    className={feedback === 'bad' ? 'size-3.5 fill-current text-error' : 'size-3.5'}
-                    aria-hidden="true"
-                  />
+                  <ThumbsDown className="size-3.5" aria-hidden="true" />
                 </button>
               </div>
             </>

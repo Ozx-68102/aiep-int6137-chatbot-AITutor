@@ -50,7 +50,7 @@
 ## 复制、点赞与点踩
 
 - 所有用户提问气泡和正常完成的助手回答气泡下方都有复制按钮（`Copy` 方形图标按钮，悬停显示「复制」`tooltip`）。用户提问复制原始纯文本；助手回答调用 `copyableText`（`src/components/chat/message-body.ts`）复制原始 Markdown 源码，并自动利用语法树剔除内嵌 Base64 SVG 图片与 `echarts` JSON 代码块，只保留可读正文（代码块右上角自带的独立复制按钮则专门复制该段代码，使用 `react-syntax-highlighter` 的 `prism-light` 按需高亮 `python`、`javascript`、`typescript`、`java`，类型由 `@types/react-syntax-highlighter` 提供）。写入剪贴板成功后按钮图标切换为 `Check`、悬停提示变为「已复制」，1.5 秒后自动复位；剪贴板 API 不可用或无权限时静默跳过。
-- 点赞与点踩按钮只出现在正常完成、非流式生成中且带有 `turnId` 的助手回答气泡下方（失败或被停的轮次不显示；从上游回填的早期历史消息没有 `turnId`，无法对应上游的 `dataId`，因此隐藏这两个按钮）。赞与踩互斥：选中点赞时大拇指图标变为实心主题色（`fill-current text-primary`），选中点踩时倒拇指图标变为实心红色（`fill-current text-error`），同时整排操作行保持常驻可见；再次点击当前已激活的按钮会发送 `null` 取消评价并恢复悬停淡入。点击后界面立即更新当前会话消息上的 `feedback` 状态，并调用 `POST /api/sessions/{id}/feedback`：后端先转发至上游 `updateUserFeedback`，上游返回成功后再同步写入本地 PostgreSQL `message.feedback` 列，随 `GET /api/sessions/{id}/messages` 读回，切换会话与刷新页面都不会丢失。同一条消息一次只处理一个进行中的反馈请求；若后端返回失败（如 502），界面在挂出警示框的同时把消息上的评价状态回退。
+- 点赞与点踩按钮只出现在正常完成、非流式生成中且带有 `turnId` 的助手回答气泡下方（失败或被停的轮次不显示；从上游回填的早期历史消息没有 `turnId`，无法对应上游的 `dataId`，因此隐藏这两个按钮）。赞与踩互斥：未选中时为透明底配黑色线条图标（`btn-ghost`），选中后按钮反色为黑底配白色线条图标（`btn-neutral`），同时整排操作行保持常驻可见；再次点击当前已激活的按钮会发送 `null` 取消评价并恢复悬停淡入。点击后界面立即更新当前会话消息上的 `feedback` 状态，并调用 `POST /api/sessions/{id}/feedback`：后端先转发至上游 `updateUserFeedback`，上游返回成功后再同步写入本地 PostgreSQL `message.feedback` 列，随 `GET /api/sessions/{id}/messages` 读回，切换会话与刷新页面都不会丢失。同一条消息一次只处理一个进行中的反馈请求；若后端返回失败（如 502），界面在挂出警示框的同时把消息上的评价状态回退。
 
 ## 多语言键名
 
