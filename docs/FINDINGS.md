@@ -1,315 +1,201 @@
 # Findings
 
-记实际看过、但文档或接口说明里不明显的行为。新的发现按日期追加在下面，不要把密钥、密码或 cookie 写进来。
+本文件按日期记录浏览器、依赖库、运行时与工具链在实测中表现出的反直觉行为。新增记录继续按日期追加在末尾，严禁写入密钥、密码、cookie 或粘贴 `logs/server.log` 中的用户问答原文。
 
-这个文件只收**浏览器、库和平台层**的实测反直觉行为。别的内容各有各的家，不要写进来：
+其余主题各自归入专门文档，不往这里堆放：
 
-- FastGPT 上游的接口与行为事实：[FASTGPT_API.md](FASTGPT_API.md)（本文件原有的十几条上游条目 2026-11-03 移到那里）
+- FastGPT 上游接口与工作流实测：[FASTGPT_API.md](FASTGPT_API.md)
 - 聊天流协议与轮次生命周期（停止、重试、刷新续传、`message` 表）：[CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROTOCOL.md)
-- 登录态、令牌与限流：[LOGIN_SESSIONS_AND_RATE_LIMITING.md](LOGIN_SESSIONS_AND_RATE_LIMITING.md)
-- 轮次日志与排查：[TURN_LOGGING_AND_DIAGNOSTICS.md](TURN_LOGGING_AND_DIAGNOSTICS.md)
+- 登录态、令牌、限流与人机验证：[LOGIN_SESSIONS_AND_RATE_LIMITING.md](LOGIN_SESSIONS_AND_RATE_LIMITING.md)
+- 轮次日志与排查工具：[TURN_LOGGING_AND_DIAGNOSTICS.md](TURN_LOGGING_AND_DIAGNOSTICS.md)
 - 聊天页面行为：[CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)
-- 消息操作区（脚注）：停止/失败提示、重试、编辑重发（第一至三期已实现）：[MESSAGE_ACTIONS.md](MESSAGE_ACTIONS.md)
-- 环境变量和工具版本：[TECH.md](TECH.md)
-- 账号和密码：[ACCOUNT_MANAGEMENT.md](ACCOUNT_MANAGEMENT.md)
-- 后端代码的规矩：[server/AGENTS.md](../server/AGENTS.md)
+- 气泡脚注（失败与停止提示、重试、编辑重发、复制、点赞点踩）：[MESSAGE_ACTIONS.md](MESSAGE_ACTIONS.md)
+- 环境变量与工具版本：[TECH.md](TECH.md)
+- 账号、密码与控制台：[ACCOUNT_MANAGEMENT.md](ACCOUNT_MANAGEMENT.md)
+- 后端开发规范：[server/AGENTS.md](../server/AGENTS.md)
 
 ## 2026-10-26 助手回复开头的空行来自上游正文
 
-页面用 `whitespace-pre-wrap` 显示助手文字，不会自己插入换行。后端把 FastGPT 的 `delta.content` 原样放进 SSE，历史记录也是把上游 `text.content` 拼起来。实测「你好」的回答正文以两个换行开头，所以气泡顶部空出两行。页面显示时去掉助手文字开头的换行，中间的换行仍保留。
+页面使用 `whitespace-pre-wrap` 显示助手文字，自身不会额外插入换行。后端把 FastGPT 的 `delta.content` 原样放进 SSE，历史记录也是直接读取上游 `text.content`。实测「你好」的回答正文以两个换行符开头，导致气泡顶部空出两行。因此前端在渲染时主动去掉助手文本开头的换行符，正文中间的换行保持不变。
 
 ## 2026-10-26 置顶时刻由页面传给服务器
 
-置顶时刻由页面在置顶时传给服务器，字段是 `pinned_at`。取消置顶时清空。页面按这个时间把较早置顶的排在上面，不再记在这台浏览器里。
-
-（这条原来错贴在「助手回复开头的空行」那条的末尾，2026-11-03 挪出来单立。）
+会话置顶时刻由前端在点击置顶时传给后端保存，字段名为 `pinned_at`，取消置顶时清空。前端按该时间戳把较早置顶的会话排在前面，不再只保存在单台浏览器的本地存储里。
 
 ## 2026-10-29 会话标题原来只存在浏览器内存里
 
-新建会话时，页面把首条提问写进自己的状态当标题，但没发给服务器，`session` 表的 `title` 一直是 NULL。刷新页面时列表从 `GET /api/sessions` 读回 NULL，标题就退回占位文字（新对话）。
+早先新建会话时，前端把首条提问写进组件内存状态当标题，但没有发给服务器，数据库 `session` 表的 `title` 列一直是 `NULL`；一刷新页面从 `GET /api/sessions` 读回 `NULL`，标题就退回「新对话」占位文字。当时唯一能写标题的 `PATCH /api/sessions/{会话id}` 只在手动重命名时调用，且从不写 `title_locale`，导致 `session.title_locale` 始终为空。
 
-`PATCH /api/sessions/{会话id}` 是唯一能写标题的接口，之前只被手动重命名用到；它也从来不写 `title_locale`，所以 `session.title_locale` 这一列在数据库里一直是 NULL，标题上的 `lang` 属性等于没有。
-
-现在改成：建会话时 `POST /api/sessions` 可以带上 `title`，一次写进数据库；标题为 NULL 的旧会话在发出下一条消息时用 `PATCH` 补写一次。标题最长 500 字，超出后端返回 422，页面自己先截断。
-
-标题的内容就是首条提问原文：FastGPT 没有生成标题的接口，本仓库里也没有，这是目前能做到的最好做法。老会话的标题不回填，是有意留着：它们下次发消息时用那次的提问当标题。标题没存进数据库时，页面退回占位文字，不出现「看着有标题、数据库里没有」的情况。
-
-`session` 表里还有一列 `title_locale`，本来是给标题加语言标记用的，读屏软件按这个标记选语音念标题。这个功能先不做：只有简体中文、繁体中文、英文三个取值，标题里混了别的语言就标不对，不如不标。所以接口不再返回这一列，也不再写它；表里的列没动，将来做的时候直接用。
+后续改为：创建会话时 `POST /api/sessions` 支持直接传入 `title` 一次落库；`title` 为 `NULL` 的旧会话在下次发消息时通过 `PATCH` 补写一次。标题上限 500 字，超出时后端返回 422，前端在提交前先截断。FastGPT 和本仓库都没有自动摘要标题的接口，因此默认直接用首条提问原文作为标题。`session.title_locale` 列暂不启用（仅有简中、繁中、英文三个枚举值，混合语言标题无法准确标注），表结构保留该列备用，接口不读写它。
 
 ## 2026-10-29 重复点「创建新对话」不新建，也不提示
 
-点「创建新对话」不会马上在服务器上建会话。页面只是进入"正在写新会话"的状态：把草稿存起来，清掉当前选中的会话，切到聊天页。真正建会话是发出第一条消息的时候才做的，`POST /api/sessions` 那时才调。
+点击「创建新对话」不会立刻请求后端建表记录，页面只是切入「正在写新会话」（`composingNew`）状态：保存草稿、取消当前会话选中态并回到空白聊天视图。真正的 `POST /api/sessions` 推迟到用户发出第一条消息时才调用。
 
-已经在"正在写新会话"的时候再点一次，页面什么都不做：不新建，不报错，也不提示。`src/App.tsx` 的 `addSession` 里看到 `composingNew` 为真，就 `setView('chat')` 直接返回。
-
-这是有意为之，不是漏了提示。服务器那边也拦不住连续建空会话，它只负责建，不管建出来的会话有没有内容。
+已经处于「正在写新会话」状态时再次点击该按钮，`src/App.tsx` 的 `addSession` 检查到 `composingNew` 为真后直接切回聊天视图返回，不发请求也不弹提示，避免在数据库里制造一堆没有消息的空会话。
 
 ## 2026-10-30 刷新页面时，用户提问和「…」会一起消失（已修）
 
-原因不在 Redis，在前端的归位逻辑。
+早期 `src/session/thread.ts` 的 `withPartial` 通过判断「线程最后一条助手消息是否以 Redis 里的半截文字开头（`startsWith`）」来匹配正在生成的轮次。如果用户在第一块正文到达前就刷新页面，Redis 里的半截文字还是空字符串 `""`，而任意字符串调用 `startsWith('')` 恒为真，结果上一轮已经完成的回答被误标成了「正在生成」：
 
-`src/session/thread.ts` 的 `withPartial` 靠「线程里最后一条助手消息的文字是不是以 Redis 里那份文字开头」来判断当前这一轮对应哪条消息。刷新发生在第一块字到达之前，Redis 里的文字是空串，`startsWith('')` 恒成立，于是把**上一轮**的回答标成了「正在写」：
+- 上一轮回答非空，`waitingForText` 为假，三个点思考气泡不会出现；
+- 后续轮询拿到新轮次的文字时，因不是上一轮回答的前缀而拼不进去，新回答在刷新后的页面上一直出不来；
+- 当时本地还没有 `message` 表，Redis 也只存助手半截回答，而 FastGPT 要等整轮结束才写入历史表，刷新瞬间服务器上任何地方都查不到刚发出的那句提问。
 
-- 上一轮回答有文字，「…」就不会出现（`waitingForText` 要求文字为空）；
-- 接着 `resumePartial` 找到的也是上一轮那条，轮询时新文字拼不进去（`partial.text` 不是上一轮文字的开头），这一轮的回答在刷新后的页面上永远不出现；
-- 用户的提问本来就没地方存：后端只把它转发给 FastGPT，Redis 只存助手那半截文字，我们自己的数据库里没有消息表。FastGPT 又是这一轮结束之后才把记录写进它的数据库。
-
-所以刷新那一刻，「你问了什么」在服务器上哪儿都没有，页面自然就空了。等到模型答完再刷新，FastGPT 的历史里才有这一轮，页面才恢复。
-
-日志能对上：20:15:33 发出提问，20:15:34、20:15:35、20:15:36 连续三次刷新，每次都是先读 `/partial` 再读 `/messages`，而那一刻 `/messages` 拿不到这一轮；20:15:40 上游整段到达，20:15:41 `[DONE]`；20:15:42 再刷新，页面才完整。
-
-现在改成：每一轮有自己的编号，Redis 里连着提问一起存着，服务器把「正在写的那一轮」接在历史后面一起返回，页面按编号认消息，不再靠文字猜。详见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROTOCOL.md)。
+20:15:33 提问后在 20:15:34 至 20:15:36 连续刷新三次的日志验证了该过程：直到 20:15:41 收到 `[DONE]` 后于 20:15:42 再次刷新，问答才显示出来。随后引入每轮唯一编号 `turnId`，Redis 同时保存编号与提问原文，本地也建了 `message` 表，前后端统一按编号对齐轮次（详见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROTOCOL.md)）。
 
 ## 2026-10-30 刷新得太急，上游承受不住压力，日志会超出容量
 
-21:18 的一次实测：发出提问以后连着刷新了十来次，每次刷新都问一次 FastGPT 要整段历史。上游（maas.eduhk.hk）从 21:18:18 起连不上了 —— 报的是 `httpx2.ConnectTimeout`，也就是 TCP 连接根本没完成握手，不是响应慢。紧接着 21:18:24 连聊天本身也失败了（「FastGPT 读取失败」）。
+在一次实测中发出提问后连续快速刷新页面十余次（当时每次刷新都会直接请求 FastGPT 拉取整场历史），上游 `maas.eduhk.hk` 在几秒后开始报 `httpx2.ConnectTimeout`（TCP 握手超时），连带导致对话流本身也读取失败。同时暴露了三个问题并逐一做了处理：
 
-三个后果，都改掉了：
-
-1. **上游承受不住压力**：每一次页面加载都要问一次上游要历史，刷新得急了就是几十个并发请求。现在服务器留五秒的缓存，刷新多少次上游就只被问一次（实测：连着刷新十次，上游被问两次）。
-2. **日志超出容量**：一次失败打 250 行。`app.py` 的通用异常处理器打一遍栈，Starlette 处理完还会把异常再抛一次，uvicorn 又打一遍栈。现在网络错误（连接超时、读超时）在 FastGPT 客户端就被转换成 `FastGPTError`，接口回一个 502 和一行字，不打栈；通用处理器也只记一行。
-3. **错误信息对用户没有意义**：上游出故障时页面只说「暂时问不到上游，请稍后重试」。
+1. 并发拉取历史压垮上游：在后端 `history.py` 增加了 5 秒进程内缓存（连刷十次只请求上游两次）；后续引入本地 `message` 表后，常规读历史已改为直接查本地 PostgreSQL，不再请求上游。
+2. 异常堆栈重复打印撑爆日志：单次连接失败在通用异常处理器和 uvicorn 层各打一遍完整堆栈，一次报错产生约 250 行日志。随后在 `upstream/client.py` 中将连接与读取超时统一捕获转换为 `FastGPTError` 返回 502，并在通用异常处理器（现位于 `server/src/server/errors.py`）中改为只记单行错误摘要。
+3. 用户侧报错文案统一为可读的中文提示「暂时问不到上游，请稍后重试」。
 
 ## 2026-10-30 Safari 的网站图标
 
-SVG favicon 在 Safari 26 之前一直不支持（[caniuse](https://caniuse.com/link-icon-svg)：Safari 3.1–18.7 不支持，26 起支持；Chrome 80 起就支持）。所以老 Safari 上 tab 里显示不出图标，要准备一份 PNG。
+Safari 在 26 版本之前不支持 SVG 格式的 favicon（据 [caniuse](https://caniuse.com/link-icon-svg)，Safari 3.1 到 18.7 均不支持，Chrome 80 起支持），因此在旧版 Safari 标签栏显示图标必须同时提供 PNG 格式。
 
-另外 Safari 的 favicon 缓存是按**页面地址**记的：某个地址缓存成「没有图标」之后，重新加载同一个地址它也不会再取一次，换成带查询参数的地址（新的缓存键）才会重新取。这就是「根目录没有图标，带上 ?session=xxx 刷新才有」这种现象的来源（当时地址还是查询参数方案；2026-11-04 起路由已改为真实路径，Safari 按地址缓存 favicon 的机制不变）。
+另外，Safari 按完整页面地址缓存「该地址无可用图标」的结果：一旦某个地址被记为无图标，反复刷新同一地址也不会重新请求图标文件，只有访问新路径或加上新查询参数产生新的缓存键时才会重新拉取。
 
 ## 2026-10-31 会话行上的 transform 会把行内的浮层关进去
 
-会话行有重新排序的动画，动画期间行上会带 `transform: translateY(...)`（`Sidebar.tsx` 里直接写 `row.style.transform`）。这一下有两个副作用：
+侧栏会话列表在置顶重排动画期间会给行元素直接设置 `row.style.transform = 'translateY(...)'`（`Sidebar.tsx`）。根据 CSS 规范，非 `none` 的 `transform` 会同时触发两条规则：
 
-- 带 transform 的元素会**建立层叠上下文**，行内那个 `fixed z-50` 的二级菜单的层级就被关在这一行里，排在后面的会话行画在它上面 —— 菜单被后面的会话卡片盖住，点「重命名」「删除」点到的其实是下面那一行；
-- 带 transform 的元素还是 `position: fixed` 的**包含块**，浮层的位置是相对这一行算的，不是相对视口。
+- 该行建立独立的层叠上下文（stacking context），行内 `fixed z-50` 的「更多」菜单层级被限制在这一行内部，排在它下方的兄弟会话行会盖在菜单上面，点击「重命名」或「删除」实际点到的是下一行会话；
+- 带 `transform` 的元素会成为内部 `position: fixed` 子元素的包含块（containing block），导致 `fixed` 菜单相对于当前会话行定位，而不是相对于浏览器视口定位。
 
-所以二级菜单改成用 `createPortal` 挂到 `body` 上（`SessionRow.tsx`），位置直接按视口算：`top` 用按钮的 `getBoundingClientRect().bottom`，`right` 用 `window.innerWidth - rect.right`。点外面关菜单的判断也要改成同时看菜单本身和那个按钮（菜单已经不在按钮的父节点里了）。
-
-教训：行内浮层（菜单、下拉）一律走 portal，不要挂在带 transform 的行里。
+因此行级操作菜单（`SessionRow.tsx`）和语言菜单统一改用 `createPortal` 挂载到 `document.body` 下，用触发按钮的 `getBoundingClientRect()` 按视口坐标计算 `top` 与 `right`，点击外部关闭菜单的判断也同步检查菜单节点和触发按钮两边。凡是放在带 `transform` 动画容器内的弹出层，都必须走 `createPortal`，不能改用依赖行内定位的 daisyUI `dropdown`。
 
 ## 2026-10-31 接口服务连不上时，页面要自己撑住登录态
 
-接口服务断掉时，浏览器里的 `login` cookie 还在，但页面读不到用户信息（`/api/profile` 读不到），左下角的用户名就空了，看起来像登录状态丢了。另外「连不上服务器」被报了两遍：服务状态那边一条琥珀色，动作失败那边又一条红色。
+后端进程停止期间，浏览器的 `login` cookie 仍在，但 `/api/profile` 请求失败，早先会导致左下角用户名变空（看着像被登出），而且全局服务状态和具体操作失败会各自挂出一条「无法连接到服务器」提示。
 
-现在的做法：
+改进后的处理方式：
 
-- **用户名和语言记在本地**：`src/session/profile-cache.ts` 把它们放在 localStorage 的 `h2bot-profile` 里，读到就写，退出登录清掉。页面启动时先用本地那份，接口服务连不上也照样显示用户名和原来的语言。
-- **「连不上服务器」只报一次**：连不上的动作不再单独报一条红色，统一归到服务状态（`markService('unreachable')`），聊天区上方只有那一个琥珀色的框。
-- **接口服务回来，页面自己恢复**：状态轮询（每 30 秒一次，`/api/status`）发现服务从「连不上」变回「正常」，就重新拉一次会话列表和用户信息（`refreshWorkspace`），不用用户手动刷新页面。
-
-实测（2026-10-31，无头 Chrome 走 DevTools 协议）：在线 → 断掉服务并重新加载页面 → 聊天区上方只有一个「无法连接到服务器，请稍后重试」，没有红色重复提示，用户名还在；服务起来之后提示自己消失，三条会话自己回来了。
+- `src/session/profile-cache.ts` 将最近一次读到的用户名和语言写入 `localStorage` 的 `h2bot-profile`（后来头像也单独缓存在 `h2bot-avatar`），主动退出登录时清除。后端离线启动页面时先用本地缓存渲染用户名、头像和界面语言。
+- 连接失败统一汇总到服务状态横幅（`markService('unreachable')`），普通按钮操作遇到断网不再重复叠加第二条错误框。
+- `/api/status` 轮询或 `online` 恢复探测确认后端重新连通后，自动调用 `refreshWorkspace` 刷新会话列表与个人资料，无需用户手动刷新浏览器。
 
 ## 2026-10-31 异步接口里的同步数据库调用会卡住事件循环
 
-FastAPI 里 `def`（同步）的接口跑在线程池里，不占事件循环；但 `async def` 的接口里直接写 `with db_session()`，整个事件循环就被卡住 —— 卡住的时候，正在流式输出的那一轮发不出去，停止请求也进不来（这就是停止偶尔停不掉的另一半原因）。
+FastAPI 中普通 `def` 路由由框架自动放入线程池运行，但 `async def` 路由如果在协程体内直接调用同步的 `with db_session()`，就会把主事件循环阻塞住，导致正在流式转发的回答发不出去，并发到达的停止请求也进不来。
 
-本仓库受影响的只有四个异步接口：`/api/chat`、`/api/sessions/{id}/abort`、`/api/sessions/{id}/messages`、`DELETE /api/sessions/{id}`。其余接口都是同步的，没这个问题。
-
-改法：异步接口里碰数据库的那一步放到线程里（`await asyncio.to_thread(_authorize_session, ...)`，`app.py` 里的 `_authorize_session` / `_delete_session_row`）。
-
-实测（2026-10-31，本机 PostgreSQL）：数据库一次查询中位 **0.30 毫秒**，最大 78 毫秒（第一次要开连接）；Redis 一次写入中位 **0.09 毫秒**。所以 Redis 那几处（每轮状态、半截文字）留在事件循环里没问题，数据库那几处值得挪走。改完之后：停止请求从发出到返回 17 毫秒，`/partial` 读到 `aborted`，流里没有 `[DONE]` —— 停止照旧灵。
+修复方式是将异步路由和异步中间件里的同步数据库读写与 Argon2id 计算统一通过 `await asyncio.to_thread(...)` 放入工作线程执行（如 `security/accounts.py` 的 `authorize_session`、`routes/auth.py` 的登录与改密事务、`middleware.py` 的令牌续期等），后来 Redis 客户端也切换到了原生的 `redis.asyncio`。本机实测 PostgreSQL 单次查询中位耗时 0.30 毫秒（首次建连峰值 78 毫秒），挪入线程池后停止请求从发出到返回仅约 17 毫秒。
 
 ## 2026-10-31 pnpm 的 store 目录随环境变，沙箱里装的依赖在维护者终端里加不上
 
-在维护者的终端里跑 `pnpm add react-markdown remark-gfm`，报 `ERR_PNPM_UNEXPECTED_STORE`：`node_modules` 现在连的是 `<项目>/node_modules/.pnpm-store/v11`，而 pnpm 想用 `~/Library/pnpm/store/v11`。
+在维护者本机终端执行 `pnpm add react-markdown remark-gfm` 时曾报出 `ERR_PNPM_UNEXPECTED_STORE`：提示当前 `node_modules` 链接的是 `<项目>/node_modules/.pnpm-store/v11`，而终端里的 pnpm 期望使用 `~/Library/pnpm/store/v11`。当时项目内外均无 `.npmrc`，`pnpm config get store-dir` 为 `undefined`，两边 store 版本也都是 v11。
 
-不是配置写错，也不是 pnpm 版本对不上：
+排查确认这是 pnpm 12 在运行期动态选择默认 store 目录的行为（见 `pnpm/pnpm#13525`）：当项目上层目录不支持跨目录硬链接或无写权限时（例如只开放项目工作区写权限的 AI agent 沙箱或容器挂载环境），pnpm 12 会自动退回到 `<project>/node_modules/.pnpm-store` 创建本地 store。实测在沙箱内写 `~/Library/pnpm/store/v11/index.db` 会收到 `Operation not permitted`，`pnpm store path` 直接返回项目内的 `.pnpm-store/v11`。一旦在沙箱里跑过一次 `pnpm install`，`node_modules/.modules.yaml` 就会改指项目内 store，维护者下次在宿主终端执行 `pnpm add` 就会因路径不一致报错。
 
-- 全局没有任何显式配置：项目根、`~`、`~/.config/pnpm/rc` 都没有 `.npmrc`；`pnpm-workspace.yaml` 里只有 `allowBuilds`；`pnpm config get store-dir` 是 undefined。
-- 两个 store 都是 v11，机器上两份 pnpm（`~/Library/pnpm/bin` 的 12.16.1、nvm 下用 npm 装的 12.15.0）行为一致。报错里「可能是因为 node_modules 是用另一个大版本 pnpm 装的」这句在这里不适用。
-
-原因是 **pnpm 12 的默认 store 目录是运行时决定的**。pnpm 12.0.0 的变更记录里写着：「When no directory above the project accepts a hard link — inside an AI agent sandbox that only grants write access to the project, or a container with just the project mounted writable — the default store is now created at `<project>/node_modules/.pnpm-store` instead of in the pnpm home directory」（pnpm/pnpm#13525）。pnpm 二进制里也有对应的提示串：「is not used because packages cannot be hard linked from it into this project. Using the store at …」。
-
-也就是说，能不能用 home 里的 store，取决于这台机器上能不能把包从 store 硬链接进项目。在 agent 沙箱里只有工作区可写，home 里的 store 不可写，于是 pnpm 改用项目内的 store。
-
-实测（2026-10-31）：
-
-- 沙箱里对 `~/Library/pnpm/store/v11/index.db` 申请写权限 → `Operation not permitted`；同一个项目内的 store 正常可写。
-- 沙箱里 `pnpm store path` 返回 `<项目>/node_modules/.pnpm-store/v11`。这行命令可以当作「当前这个 shell 会用哪个 store」的探针。
-- 全局 store 的 `projects/` 里有一个指向本项目的软链（10-29 19:41）——那次是在沙箱外装的，用的是全局 store；随后项目内 store 的 `index.db` 和 `node_modules/.modules.yaml` 都是 10-29 19:46——那次是在沙箱里装的，把 `node_modules` 改连到了项目内 store。之后没人重装过。
-
-修法：
-
-1. **在维护者的终端里跑一次 `pnpm install`**：把 `node_modules` 重新连到全局 store。全局 store 里已经有 react@19.3.1、vite@8.3.5、typescript@7.0.2 这些包（索引 435 条），`pnpm-lock.yaml` 和 `package.json` 是同步的（15 个依赖对得上），所以这次基本只是重新硬链接，不改锁文件。这一步不能在 agent 沙箱里跑 —— 沙箱里跑只会又切回项目内 store。
-2. **把 store 固定下来**：项目根放 `.npmrc`，写 `store-dir=node_modules/.pnpm-store`，终端和沙箱都用项目内 store，两边一致。代价是仓库多一个文件、失去跨项目共享缓存。`.gitignore` 里已经有 `.pnpm-store/`，这个布局本来就是预期的。
-3. **明确指定全局 store**：`pnpm config set store-dir ~/Library/pnpm/store --global`。这样在沙箱里跑 pnpm 会直接报错，而不是静默换 store；代价是沙箱里彻底装不了依赖。
-
-给 agent 的约束：**装依赖这步只能由维护者做**。只要在沙箱里装过一次，`node_modules` 就连到了项目内 store，维护者下一次 `pnpm add` / `pnpm install` 就会碰到这个错。在 store 目录固定下来之前，agent 不要跑 `pnpm install` / `pnpm add`。
-
-另外 `react-markdown` 和 `remark-gfm` 两个 store 里都没有，装它们需要联网。
+解决与约束：维护者在宿主终端重跑一次 `pnpm install` 即可把硬链接切回全局 store；在仓库未通过 `.npmrc` 固定统一 `store-dir` 之前，安装与增删依赖统一由维护者在自己的终端执行，agent 在沙箱内不运行 `pnpm install` 或 `pnpm add`。
 
 ## 2026-10-31 助手回答改成渲染 Markdown
 
-以前助手回答整段当纯文本显示，`**加粗**`、标题、列表、表格全是原样。现在用 `react-markdown` + `remark-gfm` 渲染（表格、删除线、任务列表这些 GFM 的写法也认），样式写在 `src/components/chat/markdown.css`。
+将助手回答从纯文本切换为 `react-markdown` 加 `remark-gfm` 渲染（样式位于 `src/components/chat/markdown.css`）时，实测确认了以下行为：
 
-实测出来的几点：
-
-- **原始 HTML 不会被执行**。`react-markdown` 默认不解析 Markdown 里的 HTML，`<div>…</div>` 会当文字显示出来，和以前一样，页面不用自己转义。
-- **地址只放行一部分协议**：http、https、irc、ircs、mailto、xmpp 和相对地址。其余的（`javascript:`、`data:` 这些）在渲染前就被清空了。
-- **图片不去加载**。`![](…)` 渲染成一个链接文字，页面不去请求第三方地址。图片生成那部分还没开放，先不给页面开这个例外，代码里标了 TODO（`src/components/chat/MarkdownText.tsx`）。（2026-11 起改为显示校验过的内嵌 SVG，见下面「上游开始返回内嵌图片」那条。）
-- **转换器会在块与块之间插换行**，这些换行在 `white-space: pre-wrap` 下会变成空行，列表里尤其明显（一项和下一项之间空出小半屏）。所以 Markdown 容器用 `white-space: normal`，只有段落和纯文本的列表项用 `pre-wrap`，含子块的列表项（带子列表的那种）改回 normal。
-- **助手回答的气泡从 `<p>` 换成 `<div>`**：`<p>` 里不能放列表、表格这些块级元素。
-- **包不小**：加上这两个依赖，产物里的 js 从 278 kB（gzip 85 kB）涨到 441 kB（gzip 134 kB）。
+- 原始 HTML 标签默认不执行：`react-markdown` 未加载 `rehype-raw` 时会把回答里的 `<div>…</div>` 当普通文本转义显示。
+- 默认协议白名单：只放行 `http`、`https`、`irc`、`ircs`、`mailto`、`xmpp` 和相对路径，`javascript:` 与默认的 `data:` 地址都会在渲染前被置空。
+- 外部图片不加载：最初把所有图片降级为纯文本而不发网络请求；2026-11 起仅针对经过 DOMPurify 清理的内嵌 Base64 SVG 单独放行（见下文 2026-11 条目），外部图片地址依然不加载。
+- 空白换行折叠：Markdown 转换生成的块级元素之间带有换行符，若外层容器直接设 `white-space: pre-wrap`，列表项之间会撑出大片空行。因此外层容器设为 `white-space: normal`，只对段落 `<p>` 和纯文本列表项单独设 `pre-wrap`，包含嵌套子块的列表项设回 `normal`。
+- 气泡外层标签从 `<p>` 改为 `<div>`，以合法容纳列表、表格和代码块等块级节点。
 
 ## 2026-10-31 公式要另外一层：remark-math + rehype-katex
 
-Markdown 里没有公式。`$a^2 + b^2 = c^2$` 这种写法，Markdown 只会当普通文本显示。现在加 `remark-math`（认出 `$...$` 和 `$$...$$`）和 `rehype-katex`（用 KaTeX 排版）。
+接入 `remark-math` 与 `rehype-katex` 排版 `$...$` 和 `$$...$$` LaTeX 公式时的实测记录：
 
-实测出来的几点：
-
-- **KaTeX 的样式可以直接在 `src/index.css` 里 `@import 'katex/dist/katex.min.css';`**：Tailwind v4 能解析包里的路径，不用改 `tsconfig.json`。
-- **公式写错不会让页面崩溃**。`rehype-katex` 自己捕获 KaTeX 的报错，改用宽松模式再排一次，出错时把原文显示出来；我们把 `errorColor` 设成 `currentColor`，出错时颜色跟正文一样，不会变成一片红。
-- **`$` 会被消耗掉**：中文回答里写「$5 和 $10」这种价格，`remark-math` 会把中间那段当成公式，美元符号消失、公式按数学字体显示。这是这套东西的固有毛病，改不掉（要避开只能不用单美元符号的公式，我们上游正是用单美元符号写的）。
-- **流式输出时公式会跳一下**：公式没写完的时候前半段按普通文字显示，闭合的 `$` 到了才变成公式。
-- **体积**：js 从 441 kB（gzip 134 kB）涨到 716 kB（gzip 217 kB），css 多 23 kB。dist 里还会多出 KaTeX 的字体文件（20 个字体、woff2/woff/ttf 三份加起来约 800 kB），浏览器实际只下载用得上的那一两个 woff2。`pnpm build` 会提示 chunk 超过 500 kB。
-- **行内公式的字号调小了一点**：KaTeX 自带样式把行内公式放成 1.21 倍字号，我们在 `src/components/chat/markdown.css` 里改成 1.05 倍，跟正文齐平。
-
-对着真部署的「测试版本」会话验过：第三条回答里的 `$a^2 + b^2 = c^2$`、`$a$`、`$b$`、`$c$` 都排出来了，没有报错元素。
+- 样式引入：Tailwind CSS v4 支持直接在 `src/index.css` 中写 `@import 'katex/dist/katex.min.css';`，构建产物会包含 KaTeX 字体文件（约 800 kB，浏览器按需只下载实际用到的一两个 `.woff2` 文件）。
+- 非法公式容错：`rehype-katex` 内部捕获语法错误并以原文回退展示，不会触发组件崩溃；我们将 `errorColor` 设为 `currentColor`，使回退文本保持正文颜色而不标红。
+- 单美元符号冲突：若中文回答里同一行出现「$5 和 $10」这样的两个美元符号，`remark-math` 会把中间的内容当成行内公式吞掉 `$` 并用数学斜体排版。由于上游工作流固定用单美元符号输出行内公式，无法关闭单美元符号解析，这属于已知的语法歧义。
+- 行内字号微调：KaTeX 默认将行内公式放大为 `1.21em`，在 `src/components/chat/markdown.css` 中调为 `1.05em` 以贴合中文字号。
 
 ## 2026-11-02 Starlette 的 multipart 大小限制管不着上传的文件
 
-做头像上传时查出来的：`starlette/formparsers.py` 里的 `max_part_size`（默认 1 MB）只管普通表单字段，不管上传的文件。文件那一份是写进 `SpooledTemporaryFile` 的，超过 1 MB 就落到临时文件上，没有上限。
+查阅 `starlette/formparsers.py` 源码确认：`MultiPartParser` 的 `max_part_size`（默认 1 MB）只限制普通文本表单字段，文件字段写入的是 `SpooledTemporaryFile`（超过 1 MB 自动溢写到磁盘临时文件），Starlette 自身没有给上传文件设总字节数上限。
 
-所以「Starlette 默认限制上传 1 MB」这种说法不成立。要给上传的文件限大小得自己定：我们读文件时只读上限加一的字节，超了直接退回去（`server/src/server/avatar.py`）。
+因此文件体积上限必须由应用代码（以及前置反向代理的 `client_max_body_size`）自己控制：`server/src/server/avatar.py` 读取上传字节流并按 `MAX_UPLOAD_BYTES = 5 * 1024 * 1024` 拦截超限文件。
 
 ## 2026-11-02 部署的 Redis 只放行 `h2botapp-chat:*` 前缀，新键空间会静默失效
 
-给改密接口做失败限流时实测出来的：应用连的 Redis 用户是 `h2bot_app`，它的 ACL 只授权了 `h2botapp-chat:*` 这一个键前缀——
+为修改密码接口接入失败限流时实测发现，生产与本地配置的 Redis 账号 `h2bot_app` 在 ACL 中只被授予了 `h2botapp-chat:*` 这一个键前缀的读写权限：
 
-- `h2botapp-chat:ratelimit:password:x` → 放行（SET/GET/INCR/EXPIRE/DEL/SCAN 都可以）；
-- `h2botapp-ratelimit:password:x`、`h2botapp:x`、裸键 → 一律 `NoPermissionError: No permissions to access a key`；
-- `ACL WHOAMI` / `ACL GETUSER` 也被禁了：应用侧**没法自查自己有哪些权限**，只能像上面这样一个前缀一个前缀试。
+- 读写 `h2botapp-chat:ratelimit:password:x`（`SET`、`GET`、`INCR`、`EXPIRE`、`DEL`、`SCAN`）正常成功；
+- 读写 `h2botapp-ratelimit:password:x`、`h2botapp:x` 或无前缀裸键全部抛出 `NoPermissionError: No permissions to access a key`；
+- `ACL WHOAMI`、`ACL GETUSER` 和 `INFO` 命令同样被禁止，应用无法在启动时自查权限清单。
 
-**问题就出在「静默」两个字**：`NoPermissionError` 是 `RedisError` 的子类，所以凡是照 `reply_store` 那套「Redis 不通就放行并记警告」降级写法的功能，碰到 ACL 拒绝时不会报错、不会 500——功能直接失效，只有日志里每条请求多一段警告栈。限流第一版就是这么全军覆没的：连错 5 次旧密码，第 6 次照旧放行，表面上接口一切正常。
-
-所以规矩是：**新的 Redis 键空间一律挂在 `h2botapp-chat:` 前缀底下**（维护者确认过：这个前缀指的是整个项目，不是只有聊天那一个动作），要另起前缀就得先请维护者放开 ACL。限流键现在是 `h2botapp-chat:ratelimit:{scope}:{identifier}`（`server/src/server/ratelimit.py`）。这条规矩也写进了 [server/AGENTS.md](../server/AGENTS.md) 的「边界」一节。
-
-顺带：验收这类「Redis 不通就放行」的降级路径时，降级被触发这件事本身要从日志里主动确认一遍，不能只看接口返回——接口返回正常恰恰可能是降级路径在处理错误。
+由于 `NoPermissionError` 继承自 `RedisError`，凡是采用「Redis 异常就记警告并降级放行」写法的功能，一旦误用了前缀之外的键名，接口表面不会报 500，功能却在后台完全失效（初版限流连错 6 次密码仍全部放行就是由此引起）。因此本项目新增任何 Redis 键都必须挂在 `h2botapp-chat:` 前缀下，验证包含 Redis 降级逻辑的功能时也必须同时检查服务端日志里是否出现了降级警告。
 
 ## 2026-11-03 zxcvbn-ts 的中文字典是拼音，收不到无声调的连写
 
-密码强度检测换成 [zxcvbn-ts](https://github.com/zxcvbn-ts/zxcvbn)（Dropbox zxcvbn 的 TypeScript 移植，MIT）。选型时以为「中文支持」是指汉字，实测下来不是：
+接入 `@zxcvbn-ts/language-zh` 做密码强度提示时实测发现：
 
-- `@zxcvbn-ts/language-zh` 里**一个汉字都没有**，全是罗马化拼音。字典来源是 OpenSubtitles 2024（经 OPUS 提供，ODC-BY，再分发要署名——已写进 README）。
-- `wordSequences` 那份是无声调拼音（`yi er san si wu`），但 `commonWords` 那份**带声调**（`wǒ`、`nǐ`、`shì`）。用户实际输入的是无声调连写，带声调的条目匹配不上。
-- 后果是拼音常见密码评分虚高：不加自定义字典时，`woaini1314`（中文泄露密码榜的常客）被评成 **3 分「强」**，`wodemingzi`、`xiaoming123` 同样是 3 分。`@zxcvbn-ts/language-common` 的泄露密码榜偏西方，也收不到这些。
-- 修法：zxcvbn-ts 的 `dictionary` 是 `Record<string, string[]>`，官方支持自定义字典（数组顺序即频率排名）。补一份约 70 条的 `pinyin-common`（woaini、520、1314、mima、xiaoming、wangzherongyao 这类），`woaini1314`/`wodemingzi`/`mima123` 降到「太弱」，`xiaoming123` 降到「弱」。这是给库提供数据，不是自己另写一套评分。
-- 简繁体不分：拼音对简繁是同一套（愛/爱 都是 ai），所以一个 zh 包对两边同等有效。
+- 该包词表里不含汉字，全部是罗马化拼音（源自 OPUS 提供的 OpenSubtitles 2024 语料，ODC-BY 许可，已在 [README.md](../README.md) 署名）。
+- 其中 `wordSequences` 是无声调空格分隔拼音，但 `commonWords` 里的词条全部带声调符号（如 `wǒ`、`nǐ`、`shì`）。用户实际设密码敲的是无声调连续字母，导致带声调词条完全匹配不上，`@zxcvbn-ts/language-common` 偏英文的泄露榜单也未收录中文拼音弱口令。
+- 不做补充时，`woaini1314`、`wodemingzi`、`xiaoming123` 这类高频弱密码全部被评为 3 分「强」。
+- 修复方式：利用 `zxcvbn-ts` 官方支持的自定义 `dictionary`（数组下标即词频排名），在前端补充了一份约 70 个高频拼音词的 `pinyin-common` 词表（涵盖 `woaini`、`520`、`1314`、`mima`、`xiaoming` 等），补充后 `woaini1314`、`wodemingzi`、`mima123` 均降至「太弱」，`xiaoming123` 降至「弱」。简体与繁体共用同一套汉语拼音，一份词表同时适用三语界面。
 
-字典体积（`pnpm build` 实测）：core 33 kB、common 435 kB、zh 427 kB、en 1.2 MB，合计约 2.1 MB（gzip 约 1 MB）。全部走动态 import，**首屏包只涨 9 kB**（718.56 → 727.52 kB，gzip 217.31 → 220.02），字典只在打开改密弹窗时才下载。单次 `check` 实测 2 毫秒，每次击键同步算就够，不用 debounce。
-
-顺带一条产品结论：**密码只收不含空格的可打印 ASCII**（维护者定的）。理由和 passphrase 形态的取舍记在 [ACCOUNT_MANAGEMENT.md](ACCOUNT_MANAGEMENT.md) 的「注册」一节，这里不重复。zh 字典仍然有用——用户实际会输入的「中文密码」本来就是拼音。
-
-（另：`banana42` 这类 8 位小写加数字，zxcvbn 评「弱」——这是它按猜测次数给的老实判断，不是按长度卡人。原来的手写版本给「一般」是虚高。8 位仍然能过、能用，只是提示老实了。）
+四个词库包（`core` 33 kB、`common` 435 kB、`zh` 427 kB、`en` 1.2 MB，合计约 2.1 MB、gzip 约 1 MB）全部通过动态 `import()` 在打开改密页时才加载，首屏包仅增加约 9 kB；单次评分耗时约 2 毫秒，每次击键同步计算即可。
 
 ## 2026-11-03 LayerFS 的读取和列目录都是分页的，校验脚本必须拼接
 
-`fs.read` 一次调用只回一个窗口（返回体带 `truncated`/`nextLine`），大文件拿到的是前缀。这批做同步校验时没翻页，md5 对不上，差点误判成「main 上的 App.tsx 和 pnpm-lock.yaml 没同步」——实际上文件是完整的，是读被截断了。`fs.list` 同样分页，不拼会漏条目（曾把 `.env.example` 误报成 LayerFS 里不存在）。凡是拿内容做比对的脚本，都要循环读到 `truncated` 为假再算哈希。
+LayerFS 的 `fs.read` 单次调用只返回一个窗口（约 48 KiB，响应带 `truncated` 与 `nextLine`），大文件（如 `pnpm-lock.yaml`、`App.tsx`）只读第一页拿到的是截断前缀；`fs.list` 同样分页，不翻页会漏掉靠后的文件（曾将 `.env.example` 误判为缺失）。编写跨树哈希比对脚本时必须循环翻页直至 `truncated` 为假。
 
 ## 2026-11-03 LayerFS 的 fs.apply 不能写不存在的目录
 
-往新目录里写文件报 `NoSuchPath`，得先建目录再写。副作用是会产生一个「纯目录、零文件」的提交；git 没有空目录的概念，用 commit-tree 复制时这种提交只能跳过（LayerFS 侧痕迹保留，git 侧提交数比那边少一个，属预期）。
+在 LayerFS 中向尚未创建的子目录直接 `fs.apply` 写文件会报 `NoSuchPath`，必须先调用 `fs.mkdir` 建目录。`fs.mkdir` 会产生一笔没有任何文件变更的纯目录提交；Git 不跟踪空目录，用 `git commit-tree` 把提交树同步回 Git 时必须跳过这类纯目录提交，直接将后续有文件内容的提交挂到前一个非空提交上。
 
 ## 2026-11-03 LayerFS 合并提交的父指针跟 git 惯例相反
 
-merge 产生的提交里 `parent` = 源分支 tip，`secondParent` = 合并目标当时的 **layer id**（不是 commit id）；git 惯例正好相反（p1 是发起合并的一侧）。且 `list_commits` 只走 first-parent 链，从合并结果分支看不到 main 一侧的历史。要把 main 的合并链复制进 git，得按发布顺序逐个取合并提交（每个合并结果分支的 head），main 侧的父提交按已知顺序推；publish 输出的 `publishedLayer.id` 与合并 head 一一对应，可用来校验 `secondParent`。
+LayerFS 产生的 merge 提交中，`parent` 指向被合入的源分支最新提交，而 `secondParent` 记录的是合并目标分支当时的 layer id（而非 commit id），父指针顺序与 Git 相反（Git 的第一父提交 `p1` 是目标主分支）。同时 `list_commits` 只沿第一父提交链回溯，从合并结果分支遍历不到 `main` 原有的提交链。同步合并拓扑回 Git 时需按 `branch publish` 的先后顺序推算 `main` 侧的第一父提交，并用 `publishedLayer.id` 校验 `secondParent`。
 
 ## 2026-11-03 httpx2 的 ASGITransport 只挂 AsyncClient
 
-server 的依赖是 `httpx2`（2.16.0），环境里没有 `httpx` 包。这个版本的 `ASGITransport` 不支持同步 `Client`，进程内接口测试要用 asyncio + `AsyncClient` 写。另外 per-request 的 `cookies=` 参数已被标记弃用（警告归警告，行为还是对的）。
+后端依赖使用的是 `httpx2`（2.16.0，环境中未装 `httpx`）。该版本的 `ASGITransport` 不支持同步 `Client`，编写进程内 ASGI 接口验证脚本时必须配合 `asyncio` 和 `AsyncClient` 使用。
 
 ## 2026-11-03 oxfmt 会把「一行多个元素」的数组展开
 
-`password-strength.ts` 是早前版本 oxfmt 写的（`PINYIN_COMMON` 一行多个元素），在当前 node_modules 的 oxfmt 0.75.0 下过不了 `--check`——main 上带了这个失配一段时间，`pnpm check` 一直不通过。2026-11-03 合并批次写进 git 后用 `pnpm fmt` 重排（唯一受影响的就是这个文件；把 diff 的去空白结果逐字符比对过，确认纯排版），单独提交成 style。教训：写完就跑 `pnpm check`，别跨工具版本变动留尾巴。
+`oxfmt` 0.75.0 会将手工排成一行多个元素的长数组（如 `password-strength.ts` 的 `PINYIN_COMMON`）强制展开为每行一个元素。跨工具版本修改代码后应立即运行 `pnpm check` 或 `pnpm fmt`，避免在主分支留下格式检查失败。
 
-## 2026-11-03 LayerFS 项目 store 损坏：两条独立访问路径同报 Malformed，1.x 无修复工具，只能重建
+## 2026-11-03 LayerFS 项目 store 报 Malformed 的排查与更正（三则合记）
 
-症状与证据（本会话实测）：
+当天 LayerFS 工作区先后出现 `Failed: Os NotFound` 与 `Store open: physical Store I/O: pack persistence: Malformed` 报错，跨三个会话完成源码核对（`Ephemeral-AI-Lab/layerfs` 提交 `35d3657`）与 SQLite 直读后确认了真实成因：
 
-- 会话的 LayerFS worker 起初没在运行（endpoint.json 缺失）；宿主程序于 15:26 自动启动 `layerfs-worker` 容器，端口映射和 endpoint.json 会自动改写，GUI 重启后容器仍存活。
-- worker 起来后，所有项目调用（`project list_branches`、`fs read`，**连不存在的项目名也一样**）在约 5ms 内报 `Failed: Os NotFound`——失败发生在项目查找之前。而 store 卷 `layerfs-aiep-int6137-chatbot-aitutor-store-mvzakkdi` 本身完好：`global/store.sqlite` 114MB、SQLite 文件头有效、最后写入当天 11:53；worker 容器内 bundle、daemon、native 模块、卷内 store 全部可见。
-- 按文档允许的 `layerfs init` 做了一次探测，被拒 `Store install: Store destination exists`（未写入数据）；此后 `sandbox create` / `project list_sandboxes` 的报错变为 `Store open: physical Store I/O: pack persistence: Malformed`。无法判定是 init 探测改动了磁盘状态，还是两类调用走到了 open 路径的不同深度。
-- **GUI 侧边栏 LayerFS 面板显示一字不差的同一句 Malformed**——它是与会话 CLI 独立的访问路径，但走同一个 worker 和同一个卷。所以损坏在 store 数据本身，**与会话模式无关**（「极简模式」vs「标准模式」）；标准模式会话能看 Work/History，是因为那两页读会话记录，不开项目 store。
-- 重启 GUI、重启 worker 容器均无效（数据和卷跨重启存活）。
+- 报错并非卷内数据损坏：Docker 卷中的 `global/store.sqlite`（114 MB，含 22 个分支、91 笔提交、25,227 个对象）通过了 `PRAGMA integrity_check` 与外键检查，完好无损。`PersistenceError::Malformed` 实际来自打开时的身份绑定校验（`schema.rs` 的 `validate()` 比对 `project.record` 中的绑定密钥与 store 内的 `binding_key` / `catalog_id` 不一致）。
+- 故障触发链条：宿主插件默认把记录目录放在系统临时目录下，macOS 自动清理 `tmpdir` 删掉了原有的 `project.record`（导致最初报 `Os NotFound`）；随后在排查时执行了一次 CLI `layerfs init` 探测，在 macOS worker 模式下（对应上游未修的 `#513`，CLI 绕过了 `@layerfs/runtime` 的 `project.start_init` 编排），`layerfs init` 虽然在挂载既有卷时报错拒绝 `Store destination exists`，却已经先往本地写入了一份全新的随机绑定密钥记录，直接造成记录与既有 store 卷身份错配，使后续所有打开操作都报 `Malformed`。
+- 结论与禁令：在 macOS 上任何时候都不要运行 CLI 的 `layerfs init`，重建或导入项目只能通过宿主图形界面的项目入口操作；若需防止 `tmpdir` 被系统清理，应在宿主配置 `config.js` 中将 `home` 指向用户主目录下的固定路径。
 
-上游对照（Ephemeral-AI-Lab/layerfs，公开仓库，浅克隆 `35d3657` 核对源码）：
+## 2026-11-03 LayerFS Linux 沙箱内的前端构建与平台原生包
 
-- `PersistenceError::Malformed` 定义在 `core/crates/layerfs-storage/src/port/persistence.rs`，语义是「后端响应违反存储格式的文法或边界」；`Store open:` 前缀来自 `engine/crates/layerfs-store-service`。即打开 store 时读到的 pack/元数据自身不一致——结合先出现的 NotFound，推测是上午会话之后 pack 数据部分丢失，sqlite 元数据引用了不存在或越界的东西。
-- 精确短语 `"pack persistence: Malformed"` 在 GitHub 全站 issue 搜索 0 命中，无同款报告。
-- **1.x 没有任何修复或部分读取工具**：#511（rm/compact/prune）、#519/#485（只读打开坏 store 抢救数据）均为 open 未实现；#379（pack 写失败后 store 永久拒写）官方结论原话 "The only way out is to … delete the Store"。
-- 10月28日前合并的三个 delta 链预算修复（#472/#473/#479）早于本机 worker build（11月2日，`build-linux-222129a2…`），且修的是**写入被拒**侧（Integrity 错误），救不了**打开时** Malformed；最新 tag v1.1.0 正是在用版本——不存在「升级后就能读开」的 build。
+老 store 修复项目记录恢复可读后，在 LayerFS Linux 沙箱内实测验证了前端命令可用性：
 
-结论：这份 store 在 1.x 下不可恢复，只能删掉重建。（**此结论已被下一条更正：store 数据完好，出问题的是项目记录**。）本地目录是当初 init 的源目录、且比 LayerFS 侧更新（新装的 daisyui / tailwind-bootstrap-grid 只在本地），重建的实际损失仅限 LayerFS 侧未同步回本地的历史——store 打不开，无法列出确认有哪些。
+- 早期沙箱内跑 `tsc`、`vite` 报 `Unable to resolve @typescript/typescript-linux-arm64`，是因为当时把 macOS 宿主上的 `node_modules`（仅含 `darwin` 原生二进制包）直接导入了 store，而且在已有 `darwin` 目录树上跑增量 `pnpm install --frozen-lockfile` 会被 pnpm 视为已是最新而跳过平台可选依赖，必须删掉 `node_modules` 全量重装才能拉下 Linux 原生包。2026-11-05 重新初始化仓库后，LayerFS `main` 已改为只保留源码、不再提交 `node_modules`：每次挂载沙箱工作区后直接运行 `CI=true pnpm install --frozen-lockfile`（镜像内置热缓存，约 10 秒完成），`pnpm check` 与 `vite build` 均可正常通过。
+- 在 pnpm 管理的目录树下不要混跑 `npm i`：npm 11 扫描现有目录树时会因无法识别 pnpm 的 `catalog:` 协议报错 `EUNSUPPORTEDPROTOCOL`。
+- 最后一个工作区卸载 2 分钟后沙箱会自动回收，再次调用报 `NoSuchSandbox` 时重新 `sandbox create` 即可。
 
-## 2026-11-03 macOS 上 `layerfs init` 结构性损坏，重建项目必须走宿主自己的流程
+## 2026-11-06 生产环境 Redis 的 ACL 不放行脚本命令，单轮占用改用 SET … GET
 
-上游 #513（open，2026-10-30）描述与本机实测完全一致：macOS worker 路线下（会话环境带 `LAYERFS_WORKER_ENDPOINT` 等变量），`layerfs init` 即使对全新项目名也报 `Store destination exists`。issue 指出 macOS 上唯一能工作的初始化路径是 `@layerfs/runtime` 的 `project.start_init`（它会预置卷、设置每项目 STORE_PATH），而 CLI 直接暴露 `LayerFS.init`，绕过了这层编排。维护者答复：修复排进 LayerFS 2.0（roadmap #446），当前阶段冻结。
+为把「检查会话是否已有轮次在运行并登记本轮」做成原子操作，最初使用了 `redis` 客户端的 `register_script`（底层发 `EVALSHA` 执行 Lua 脚本）。部署到真实环境测试时立刻触发 `NoPermissionError: User h2bot_app has no permissions to run the 'evalsha' command`：生产环境 Redis 用户的命令白名单只包含基础键值命令，不含 Lua 脚本命令（连 `INFO` 也未授权）；而在「Redis 报错即降级放行」的容错逻辑下，这直接导致并发单轮限制静默失效，并发双发请求全部放行。
 
-所以规矩是：**不要试图删卷后用 CLI init 手动重建**；重建项目要走宿主图形界面自带的创建入口。相关背景：#534（open）记录了原生 macOS 路线并发 `LayerFS.open` 报 Store busy 等问题，同属「macOS 路线未修完」一族。
-
-## 2026-11-03 更正：坏的不是 store 数据，是「项目记录」；本会话的 init 探测把故障升级了
-
-另一个会话做了只读的深入检查（SQLite 直读 + 源码对照），上一条的诊断要更正三处：
-
-- **store 数据一个字节都没坏**：卷里 `store.sqlite` 的 `PRAGMA integrity_check` 返回 ok、`foreign_key_check` 0 行，22 分支 / 91 提交 / 15 层 / 25,227 对象完好（含 password-backend、console-server、split-findings 等真实开发分支）。`Malformed` 不是数据损坏，是**身份校验拒绝**：open 时用 `project.record` 里的 binding 去比对 store 存的 `binding_key`/`catalog_id`（`schema.rs` 的 `validate()`），不等就报 `Integrity` → 打印成 `pack persistence: Malformed`。
-- **丢的是 home 目录里的项目记录**。时间线：~12:36 macOS 清理重建了 `tmpdir`，旧 `project.record` 随之丢失——这才是 15:25 起 `Os NotFound` 的真正原因（记录引用的 home 侧 sealed store 文件不存在）；**15:35 本会话跑的 `layerfs init` 探测生成了新的随机绑定密钥并写入新记录**，而「装进卷」一步被拒（`Store destination exists`），于是记录和卷里的老 store 成了两套身份，15:37 起每次 open 都被拒。上一条里「无法判定 init 探测是否改动了磁盘状态」现在确认：改了，而且是故障形态从「缺记录」（插件有 `noRecord` 分支可识别）恶化成「记录与 store 不匹配」（难以识别）的转折点。
-- **「不可恢复」不成立**：老 store 可以用官方恢复脚本（restore-store，配合 `LAYERFS_READER` 环境变量）只读导出；但老记录里随机生成的 `cursor_key` 只存在于丢失的那份记录里，「把老 store 原样接回」缺一块拼图。干净路径仍是走宿主的 remove（删卷 + 删记录）再重新 Import。
-
-规矩升级：**macOS 上任何情况下都不要再跑 `layerfs init`**——即使安装被拒它也会写入新记录和新绑定密钥，主动制造身份错配。上一条的「不要删卷后 CLI init 手动重建」从「走不通」升级为「有害」。
-
-根源是插件的持久/易失不对称：绑定和 store 卷是持久的，而 home（`config.js` 默认落在系统临时目录下的固定子目录）会被 macOS 系统清理——记录和 store 生命周期不一致。先控制住问题的方案是给 layerfs-host 配稳定 home 路径（`config.js` 支持 `home` 键，指到用户主目录下的固定目录），改动在宿主的 profile 配置里做。
-
-## 2026-11-03 LayerFS store 已恢复；沙箱里 pnpm/tsc/vite 可用——前提是 node_modules 按 Linux 重建
-
-傍晚另一个会话把老 store 救了回来（22 分支 / 91 提交重新可读；修复发生在记录层，数据本体从头到尾没坏，诊断见上一条）。当时本地 git 领先 LayerFS 8 个提交，同步回去按下面流程走完，可复现：
-
-1. **diff**：117 个 git 跟踪文件逐个从 main 分页读出（`fs.read` 带 `nextLine` 循环，pnpm-lock.yaml 超过单窗口 48KiB）、md5 对比本地——差异集恰好是 8 个提交涉及的 32 个文件，无缺失；
-2. **重放**：fork 分支 `daisyui-migration`，把 8 个 git 提交逐个 `fs.apply` 上去（每个文件的内容取 `git show <hash>:<path>`，提交信息照抄，FINDINGS.md 两步演进这类中间态也保留）；
-3. **复验**：对分支重跑第 1 步的 diff，117/117 零差异才继续；
-4. **沙箱构建**：node_modules 按 Linux 重建后验证 `tsc --noEmit` 和 `vite build`（见下）；
-5. **发布**：`branch publish` 更新 main，抽查关键文件收尾。
-
-**更正一个流传的旧结论**：「LayerFS 内所有的 uv run 以及 pnpm 命令都不可用」不成立（前端这半被实测证伪）。真正的问题是 **store 里的 node_modules 是从 macOS 导入的，原生二进制全是 darwin 的**：TypeScript 7 的原生 tsc 要 `@typescript/typescript-linux-arm64`，vite 8（rolldown）和 Tailwind v4（oxide）同理，所以沙箱里直接跑会报 `Unable to resolve @typescript/typescript-linux-arm64`。命令本身没问题——在沙箱里 `rm -rf node_modules && CI=true pnpm install --frozen-lockfile` 重建后，实测 `tsc --noEmit` exit 0、`vite build` 487ms 通过。重建后的树已提交并随 publish 进了 main，之后的沙箱挂载即可直接构建。（后端 `uv run` 这次没测，那半个结论既不成立也不被证伪。）
-
-重建过程遇到的三个具体问题：
-
-- **增量安装不补平台包**：在既有 darwin 树上直接 `pnpm install --frozen-lockfile`，5.9 秒报 Done，但 Linux 平台包依然缺——pnpm 认为树是最新的，跳过了平台可选依赖。必须 `rm -rf node_modules` 全量重建（重建只要 3.9 秒，镜像里有热缓存）。
-- **npm 不能在 pnpm 树里跑**：npm 11 在项目根 `npm i` 会报 `EUNSUPPORTEDPROTOCOL "catalog:"`——它扫描现有 node_modules 树时读到了 pnpm 的 `catalog:` 协议残留，`--no-save` 也躲不开。要用 npm 就在隔离目录装（`/tmp` 下 `npm init -y` + `npm i`，再把包目录 `cp -R` 回来），或者直接用 pnpm。
-- **沙箱生命周期**：最后一个 workspace 卸载 2 分钟后沙箱自动关闭，再调用报 `NoSuchSandbox`，重新 `sandbox create` 即可；镜像里自带 pnpm 11.28.5（本机是 12.16.1），lockfileVersion 9.0 两者都认；沙箱有外网（npm registry 可达，实测 4 个包 1 秒装完）。
-
-## 2026-11-06 生产环境 Redis 的 ACL 不放行脚本命令，原子抢占改用 SET … GET
-
-要把「单轮抢占」做成一个原子动作，先按常规用了 Lua 脚本（redis 包的 `register_script`，走 EVALSHA）。在真实环境一跑：`NoPermissionError: User h2bot_app has no permissions to run the 'evalsha' command`——生产环境 ACL 只放行了键前缀 `h2botapp-chat:` 和业务用得到的那批命令，脚本命令不在内（连 `info` 都不放行，版本号都问不出来）。更糟的是按「Redis 不通就放行」的降级设计，脚本失败会静默降级：单轮守卫整个失效，冒烟实测同一场会话同时发出两轮全部放行、上游真的生成了两遍。
-
-修法：抢占改成 `SET 状态键 streaming EX ttl GET` 单命令——写入新值的同时原子拿回旧值，旧值是 `streaming` 就是没抢到；`set`/`get`/`del`/`scan`/`expire`/`append` 都在 ACL 放行范围内（现有代码一直在用，逐个是在真实环境验证过的）。`SET … GET` 要求 Redis 服务器 ≥ 6.2（生产环境 8.10.2 实测可用）。
-
-教训：**在这个项目里用任何没先用过的 Redis 命令，先拿真实用户试一次**——ACL 的命令白名单应用侧看不到（`info`、`acl` 都被拒），只有试了才知道；而且「失败即放行」的降级设计会把这类错误藏成静默的功能消失，冒烟测试必须盯日志里的降级警告。相关代码：`server/src/server/reply_store.py` 的 `claim_round`。
+随后在 `server/src/server/reply_store.py` 的 `claim_round` 中改用单条 `SET <状态键> streaming EX <ttl> GET` 命令（Redis 6.2 起支持，生产环境为 8.10.2）：写入新状态的同时原子返回旧状态，旧值为 `streaming` 即判定占用失败返回 409。全流程只使用已验证过有权限的 `SET`、`GET`、`DEL`、`SCAN`、`EXPIRE`、`APPEND`。在此项目中引入任何以前没调过的 Redis 命令前，都必须先用真实的 `h2bot_app` 账号实测并核查日志中有无降级警告。
 
 ## 2026-11 上游开始返回内嵌图片，渲染前要自己过一遍清理
 
-生产库的消息里出现了 `![说明](data:image/svg+xml;base64,…)` 形式的教学图（首批样本是 3 条助手回答，解码后各 950 字节、420×260 的静态提示图）。图片内容直接嵌在消息正文里，随原文存进 `message` 表，所以显示历史图片不需要改数据库、加图片表或做媒体代理。
+生产数据库的历史回答中出现了 `![说明](data:image/svg+xml;base64,…)` 格式的静态教学 SVG 图（首批样本解码后约 950 字节、420×260 尺寸）。在前端接入解析与渲染时验证了以下细节：
 
-实测出来的几点：
-
-- **地址不会自己过 Markdown 库那一关**。`react-markdown` 默认的地址规则把 `data:` 协议整个清空，所以只把图片组件改成 `<img>` 的话，拿到的 `src` 仍是空的——必须单独给图片放行，并且只放行自己校验过的那一种。
-- **`urlTransform` 拦不住图片里的内容**。它看到的是地址字符串，不会解码地址里的 SVG。清理必须自己做：Base64 解码、按 XML 解析、用 DOMPurify 的 SVG 白名单清一遍，再按清理结果重新编码成 data 地址。只清理不重新编码，等于把没清过的内容交给浏览器。
-- **DOMPurify 的 SVG 白名单会放过两类对外引用**：`<image href="http://…">` 和样式表里的 `@import url(…)`，实测都留在清理结果里。图片是用 `<img>` 加 data 地址渲染的，浏览器在这种静态模式里本来就不取外部资源、也不执行脚本，所以不是漏洞；但还是额外删掉了（指向图内部的 `url(#…)` 照留，渐变要用）。另外它会把 `role`、`xlink:href` 一并去掉，`xmlns` 和 `viewBox` 保留。
-- **按 XML 解析会精确拒掉不规范的内容**。`DOMParser` 用 `image/svg+xml` 时，属性值不加引号（`src=x`）、前缀没声明命名空间（`xlink:href` 但没写 `xmlns:xlink`）都会得到 `parsererror`，直接跳过。拿这类内容做清理测试要小心：被测的其实是 XML 解析，不是清理规则。
-- **Base64 地址会被打字机当正文切出来**。地址有一千多字符，打字机按字符切片时语法还没闭合，屏幕上显示的是 `data:image/svg+xml;base64,…` 原文，等收尾的 `)` 到了才变成图片。修法是先拆再切：整条消息交给 Markdown 解析器找出图片节点，把地址换成占位标记，打字机只切剩下的部分。
-- **识别内嵌图不能靠正则**。代码块里写 `![…](…)` 是示例文字，正则分不清；解析器的语法树分得清。位置用节点上的字节偏移量回填原文，除图片以外的内容一个字都不动。
-- **生产环境的 CSP 管不到这一层**。仓库里 CSP 由 nginx 发（[server/src/server/security/headers.py](../server/src/server/security/headers.py) 只发三条应用层能确定的头），本地代码看不出生产是否放行 `data:` 图片。部署侧要确认 `img-src` 包含 `data:`，否则图片会被浏览器拦掉、页面只剩说明文字。
+- `react-markdown` 默认的 `urlTransform` 会把所有 `data:` 协议地址清空为 `""`，即使自定义了 `img` 组件拿到的 `src` 也是空串；而放开 `urlTransform` 只看到地址字符串本身，并不会检查编码在里面的 SVG 内容。因此必须自行完成 Base64 解码、XML 解析、DOMPurify 的 SVG profile 白名单清理，再把清理后的节点重新序列化编码为新的 `data:image/svg+xml;base64,…` 地址交给 `<img>`。
+- DOMPurify 的 SVG 白名单默认会保留 `<image href="http://…">` 和 `<style>` 内的 `@import url(…)` 外部引用（虽然通过 `<img src="data:...">` 渲染时浏览器本身处于静态图像模式，不会发起外部子资源请求也不执行脚本，但清理逻辑仍额外删掉了非 `#` 开头的外部引用，只保留渐变的 `url(#…)`）。
+- 浏览器 `DOMParser` 按 `image/svg+xml` 解析时执行严格 XML 语法检查：属性值未加引号或使用了未声明命名空间的前缀（如写了 `xlink:href` 却未声明 `xmlns:xlink`）都会直接产出 `parsererror` 节点被拒。编写安全清理验证用例时需注意传入语法合法的 XML，否则测到的是 XML 解析拒绝而非白名单过滤。
+- 上千字符的 Base64 地址若直接送进按字符切片的打字机组件，在闭合右括号打出前会在气泡里露出一大片 `data:image/...` 源码。必须先用 `unified` + `remark-parse` 解析语法树（不能用正则，以免误伤代码块里的 Markdown 示例），按节点字节偏移量将图片替换为短占位标记后再交给打字机切片。
+- 正式部署若在 Nginx 层配置了 `Content-Security-Policy`，必须确保 `img-src` 包含 `data:`，否则浏览器会拦截清理后的内嵌图片，页面上只剩图注。
 
 ## 2026-11-28 上游开始返回 ECharts 配置，围栏里是一份分步动画
 
-生产库里出现了一条助手回答（会话里问「长方形长 6 cm，宽 4cm，面积是多少？我不会算面积，能给我图片演示吗？」），正文里有 ` ```echarts ` 围栏，围栏内是 2.4KB 的 ECharts 配置：`baseOption` 加 `timeline`，3 步 `options`，用 `scatter` 散点拼出 6×4 的方格。此前页面只认内嵌 SVG，这条配置被当成普通代码块显示，同学看到的是一段 JSON。上游换过新版本和新密钥，这一类回答大概率是新版本里按题型选择输出 SVG 还是 ECharts，具体规则没有向上游确认。
+生产数据库出现包含 ` ```echarts ` 代码块的回答（长方形 `6 cm × 4 cm` 面积演示，内部是 2.4 KB 的 JSON，使用 `baseOption`、`timeline` 和 3 步 `scatter` 散点拼出 6×4 方格）。接入按需渲染时的实测要点：
 
-实测出来的几点：
-
-- **服务端渲染能验证出图，但不能验证页面**。用 `echarts` 的 `renderToSVGString`（`ssr: true`）加同一组注册模块，真实配置第 3 步画出 24 个符号，6 蓝 18 橙，6 列 4 行，没有任何警告，说明 `grid`、`timeline`、`aria` 加 `scatter` 够用。页面里的挂载、打字机播完后出图、窗口缩放需要真实浏览器看。
-- **服务端渲染的进程不会自己退出**。脚本输出完结果后挂着不动，显式 `process.exit` 才结束，别误以为是渲染卡住。关掉 `animation` 后更干净。
-- **手工构造的 hast 节点属性名保持原样**。自己写 rehype 插件、塞进 `data-chart-index`，组件里读到的键就是 `data-chart-index`；只有经过 HTML 解析的节点才会被规范成 `dataChartIndex`。按直觉读驼峰名会读到 `undefined`，图表整个不出来。
-- **`JSON.parse` 的报错会带出原文片段**。形如 `Unexpected token ',', ..."seOption":,:{"animat"... is not valid JSON`，里面是出错位置附近的配置内容。输出到控制台前不能原样放进原因里，现在只写「配置不是合法的 JSON」。
-- **react-markdown 的组件表只认标准标签名**。给自定义标签 `chat-chart` 挂组件，类型检查通不过；改用带 `data-chart-index` 的 `div`，在 `div` 组件里认。
-- **`use` 这个名字会被钩子规则误判**。ECharts 的模块注册函数就叫 `use`，在文件顶层调用会被 `react-hooks/rules-of-hooks` 报错，导入时改别名即可。
-- **macOS 沙箱里 Chrome 起不来**。无头 Chrome 要往 `~/Library/Application Support/Google/Chrome/Crashpad` 写文件，被文件策略拒绝后崩溃。浏览器侧的验证只能由维护者在自己的终端做。
-
+- Node 端用 `echarts` 的 `renderToSVGString`（`ssr: true`）验证配置渲染通过后，进程不会自动退出，一次性验证脚本跑完需显式调用 `process.exit`（关闭配置里的 `animation` 输出更稳定）；真正的挂载、打字机播完后显现及窗口缩放仍需在真实浏览器中查看。
+- 自定义 rehype 插件手工构造 HAST 节点并写入 `data-chart-index` 属性时，React 自定义组件 `props` 收到的键名保持连字符原样 `data-chart-index`（只有走标准 HTML 解析器生成的节点才会被转为驼峰 `dataChartIndex`），按驼峰名读取会拿到 `undefined`。
+- `JSON.parse` 抛出的语法错误 `message` 会把出错位置前后的配置原文片段带出来（如 `Unexpected token ',', ..."seOption":,:{"animat"...`），前端打控制台日志时不能直接拼接原始 `error.message`，统一输出固定的「配置不是合法的 JSON」以免泄露用户消息内容。
+- `react-markdown` 的 `components` 类型表只接受标准 HTML 标签名，挂自定义标签名通不过 TypeScript 类型检查，因此改用带 `data-chart-index` 属性的 `div` 节点在 `div` 组件内分流渲染。
+- `echarts/core` 导出的模块注册函数名为 `use`，在 `.ts` / `.tsx` 顶层直接以 `use(...)` 调用会被 `oxlint` 的 `react-hooks/rules-of-hooks` 误判为在组件外调用 React `use` Hook，导入时需重命名（如 `import {use as registerECharts} from 'echarts/core'`）。
+- 在当前 macOS agent 沙箱中直接启动无头 Chrome 会因无法向 `~/Library/Application Support/Google/Chrome/Crashpad` 写文件而崩溃，涉及真实浏览器的点击和视觉检查需由维护者在本机终端完成。

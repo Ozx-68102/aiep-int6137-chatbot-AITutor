@@ -1,181 +1,165 @@
 # 聊天流协议与轮次生命周期
 
-这一层是「助手回答怎么流出来、一轮问答怎么算结束、断了怎么接回来」。写于 2026-11-05，描述现状。
+本文件说明后端 `/api/chat` 的 SSE 帧协议、单轮问答的开始与结束状态、停止与重试机制、断线刷新续传以及本地 `message` 表的持久化规则。
 
-本文取代两份已退役的文档：原 CHAT_STREAM_KNOWN_ISSUES.md（问题追踪，条目已全部修复或迁出）和原 INTERRUPTED_REPLY.md（机制记录），仍然有效的内容都并进了这里，已修复的问题改写成了现状描述。上游 FastGPT 本身的接口与实测事实见 [FASTGPT_API.md](FASTGPT_API.md)；页面端的行为（滚动、轮询节奏、错误边界、会话过期后留在原页面的状态）见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)；气泡脚注上的重试/编辑/复制/点赞点踩界面见 [MESSAGE_ACTIONS.md](MESSAGE_ACTIONS.md)；日志与排查见 [TURN_LOGGING_AND_DIAGNOSTICS.md](TURN_LOGGING_AND_DIAGNOSTICS.md)。
+相关文档分工：上游 FastGPT 的接口细节与工作流实测见 [FASTGPT_API.md](FASTGPT_API.md)；前端页面的滚动、打字机播放、轮询节奏与会话过期界面见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)；气泡下方的重试、编辑重发、复制与点赞点踩交互见 [MESSAGE_ACTIONS.md](MESSAGE_ACTIONS.md)；日志格式与排查命令见 [TURN_LOGGING_AND_DIAGNOSTICS.md](TURN_LOGGING_AND_DIAGNOSTICS.md)。
 
 ## 流里的四种帧
 
-`POST /api/chat` 回一条 SSE 流（`text/event-stream`）。流里只有四种帧，外加非 200 的响应：
+`POST /api/chat` 正常接单后返回 `text/event-stream` 流。流内共有四种数据帧，外加未进入流之前的非 200 错误响应：
 
-| 页面收到                                                      | 意思                                                                                            |
-|---------------------------------------------------------------|-------------------------------------------------------------------------------------------------|
-| `data: {"choices":[{"delta":{"content":"…"}}]}`               | 内容帧：一段答案正文，取 `choices[0].delta.content`（后端 `_chunk`，前端 `contentFromPayload`） |
-| `event: progress` + `data: {"name","status"}`                 | 进度帧：上游工作流的节点状态，原样转发；不参与结局判定，不算回答正文                            |
-| `event: done` + `data: {turn_id, status, reason, bytes_sent}` | 结局帧：这一轮的结局随流明说，页面收到即以它为准                                                |
-| `data: [DONE]`                                                | 中继走完。正常写完的路径在结局帧之后发；失败/被停的路径没有这一帧                               |
-| 非 200 + `{"detail": "中文句子"}`                             | 后端没接下这个请求（请求本身失败），不是流                                                      |
+| 页面收到的内容 | 含义 |
+|---|---|
+| `data: {"choices":[{"delta":{"content":"…"}}]}` | 内容帧：一段回答正文，取 `choices[0].delta.content`（后端 `_chunk`，前端 `contentFromPayload`） |
+| `event: progress` + `data: {"name","status"}` | 进度帧：上游工作流节点状态，原样转发；不计入回答正文，也不参与结局判定 |
+| `event: done` + `data: {turn_id, status, reason, bytes_sent}` | 结局帧：明确告知本轮结局，前端收到后直接按该结局更新界面 |
+| `data: [DONE]` | 流正常结束标志，仅在正常完成路径的 `done` 帧之后发送；失败或被停路径不发此帧 |
+| 非 200 响应 + `{"detail": "中文句子"}` | 请求在建流前被拒绝（如 401、403、409、422），响应体为普通 JSON |
 
-结局帧的载荷是 `TurnDoneEvent`（[server/src/server/types/api.py](../server/src/server/types/api.py)）：`status` 三选一（`completed` 写完了 / `aborted` 用户按了停止 / `failed` 失败）；`reason` 词汇固定（`stop` 用户按停 / `upstream` 上游失败 / `internal` 我们这边出错），正常写完为 null；`bytes_sent` 是这一轮发给页面的正文字节数。
+结局帧对应后端的 `TurnDoneEvent`（[server/src/server/types/api.py](../server/src/server/types/api.py)）：`status` 取值为 `completed`（正常写完）、`aborted`（用户按了停止）或 `failed`（中途出错）；`reason` 在正常完成时为 `null`，其余情况取 `stop`（用户停止）、`upstream`（上游报错或超时）或 `internal`（本服务内部异常）；`bytes_sent` 为本轮已发出的回答正文字节数。
 
-进度帧的 `name`/`status` 是上游 `flowNodeStatus` 事件的两个字段，**原样转发、不做映射文案**（2026-11-05 维护者决定：受众是香港本地小三学生，繁体节点名对他们本就合适；节点名好不好懂归工作流搭建方负责）。进度帧只进 SSE 队列，不进 Redis 半截文字、不算进 `bytes_sent`、不影响「发过内容没有」的失败语义（`streaming/turn.py` 的 `relay_turn` 里对 `ProgressEvent` 的分支）。
+进度帧的 `name` 和 `status` 直接取自上游 `flowNodeStatus` 事件，不做多语言映射（2026-11-05 维护者确定：目标用户为香港小三学生，上游原有的繁体中文节点名可直接使用）。进度帧只写入当前 SSE 队列，不写入 Redis 半截文字缓存，不计入 `bytes_sent`，也不影响「本轮是否已发出过正文」的判断（见 `streaming/turn.py` 的 `relay_turn`）。
 
 ## done 帧是即时判断，数据库是最终事实
 
-2026-11-05 维护者决定的分工：
+流内结局帧与数据库存档按时机分工（2026-11-05 维护者确定）：
 
-- **页面的即时语义以 done 帧为准**：收到 `completed` 当写完了；`aborted` 当停了；`failed` 映射成前端的 `interrupted`（保留「可重试」语义），随后走恢复流程核对并修正数据库。
-- **刷新以后的语义以数据库为准**：`GET /api/sessions/{id}/messages` 的消息上带 `failed`/`aborted` 标志，脚注照标志渲染。
-- **失败之后服务器还会核对并修正**（`_write_round_end`）：等叫停上游生效，按轮次编号去上游核对——上游那份从我们收到的那段接着往下写（说明是我们的 `[DONE]` 丢了），就把数据库里的存档文本和状态改成写完了。这次核对并修正只改数据库（归档核对），**done 帧不等待它、也不回改**：流可能已经说过 `failed`，数据库里事后变成 `completed`，两边不一致是设计内的事，排查时要知道。被按停止的一轮不做核对并修正：用户要的就是停在这一截。
+- 前端当前页面的即时显示以 `done` 帧为准：`completed` 视为正常完成；`aborted` 视为已停止；`failed` 在前端标记为失败并展示重试入口，随后向后端刷新一次线程状态。
+- 刷新页面或重新打开会话时，以 PostgreSQL `message` 表里的记录为准：`GET /api/sessions/{id}/messages` 返回每条消息的 `failed` 和 `aborted` 标志，前端据此渲染气泡下方的状态脚注。
+- 流中途报错结束后，后端在 `_write_round_end` 里会等待上游停止生效，再按轮次编号去上游历史里核对一次：如果上游那条回答包含我们已收到的前缀且已经完整写完（说明只是最后收尾时断流），后端会把 `message` 表里的存档文字和状态修正为 `completed`。这次核对只更新数据库，不会撤回已经发给前端的 `done` 帧，因此流里报了 `failed` 而刷新后看到完整回答属于预期现象。用户主动按停止的轮次不做这项核对，保留停下时的半截文字。
 
-兼容期规则（前端 `streamReply`）：没收到 done 帧但收到了 `[DONE]`，当写完了；两者都没收到，是真断流，去问服务器「还在写吗」（见「刷新续传与断流恢复」）。
+前端 `streamReply` 同时保留了断流判断：若未收到 `done` 帧但收到了 `[DONE]`，按正常完成处理；若两者都没收到，说明连接中途断开，转入下文的 `/partial` 状态探测流程。
 
 ## 心跳与响应头
 
-- **心跳**：流上 15 秒没有动静就发一帧 SSE 注释帧 `: ping`（`streaming/sse.py` 的 `HEARTBEAT_SECONDS`，`sse_stream` 里 `asyncio.wait_for` 超时的分支）。前端解析器只认 `data:`/`event:` 行，注释帧天然被忽略；作用是让中间代理和页面知道流还活着。
-- **响应头**：SSE 响应带 `Cache-Control: no-store`（任何一层都别缓存这条流）和 `X-Accel-Buffering: no`（让 nginx 这类反向代理不积压响应正文——积压的话帧要等缓冲满才发得出去，静默期里页面连心跳都收不到）。两处统一走 `streaming/framing.py` 的 `SSE_HEADERS`（`/api/events` 推送通道复用同一份，见 [LOGIN_SESSIONS_AND_RATE_LIMITING.md](LOGIN_SESSIONS_AND_RATE_LIMITING.md)「推送通道」一节）。
-- **响应头立刻回**：`/api/chat` 先原子抢占登记这一轮（`claim_round`，见「同一场会话同时只跑一轮」）、起后台任务，马上把响应头发回去（实测 0.013 秒），不等上游第一个字节——等叫停生效也在流任务里做，不压响应头（见「停止」）。上游的失败一律表现为「流提前结束」。
+- 空闲心跳：流上连续 15 秒没有新帧发出时，后端自动写入一行 SSE 注释帧 `: ping`（`streaming/sse.py` 的 `HEARTBEAT_SECONDS`），防止反向代理切断空闲连接，也让前端的 60 秒空闲超时定时器知道连接仍然存活。前端解析器只处理 `data:` 和 `event:` 行，会自动跳过注释帧。
+- 响应头：SSE 响应统一附带 `Cache-Control: no-store` 和 `X-Accel-Buffering: no`（定义在 `streaming/framing.py` 的 `SSE_HEADERS`，`/api/events` 推送通道共用同一组头），禁止中间层缓存或攒批缓冲响应体。
+- 立即返回响应头：`/api/chat` 在 Redis 完成本轮占用登记并启动后台流任务后，立刻把 HTTP 响应头返回给浏览器（本机实测约 0.013 秒），不阻塞等待上游第一个字节；若需等待上一轮的停止请求生效，该等待也放在后台流任务内部执行。连接建立后才发生的上游错误统一通过流内的 `done` 帧（`status: failed`）返回。
 
 ## 上游整块返回答案
 
-**上游的答案不是逐字流出来的，是整块蹦出来的**：换行符小帧很快到（0.3~2 秒），然后彻底静默 0.3~12.8 秒（实测 152 轮），上游把答案写完一次到达；最极端的一轮等了约 23 秒。`detail: true` 时答案同样整块到达，区别只是静默期里持续有节点事件。完整的量化记录、对照实验和事件载荷说明见 [FASTGPT_API.md](FASTGPT_API.md)「流式行为」。
+上游 FastGPT 的回答并非逐字流式到达：通常在 0.3 到 2 秒内先发来一个换行符小帧，接着静默数秒（152 轮实测在 0.3 到 12.8 秒之间，个别长回答约 23 秒），等答案全部生成并过完答案审查后一次性发回正文。开启 `detail: true` 后正文同样整块到达，只是等待期间会持续收到 `flowNodeStatus` 等节点事件。原因与实测数据见 [FASTGPT_API.md](FASTGPT_API.md)「流式行为」。
 
-**2026-11-05 维护者决定**：「能不能逐字」的问题搁置，不向 FastGPT 那边提出；这一层的一切按「上游永远整块返回」推进，针对逐字显示的前端渲染优化（调研里的渲染合并批次两条）随之搁置。
+维护者于 2026-11-05 确定保留上游答案审查工作流不动，后端按上游固定整块返回处理；前端在收到本轮新回答后用打字机组件在 1 到 3 秒内渐进显示（每次间隔 60 毫秒，分 17 到 50 步播完，历史消息与刷新恢复直接完整显示，详见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)「打字机播放」）。
 
-**2026-11-05 决定变更（同日，小组建议，维护者采纳）**：拿到上游该应用的编辑权限并分析工作流 DSL 后确认，整块返回是上游「放行前审查」管线的必然产物，逐字输出无解（引用锁＋出口锁＋审查需全文，根本原因详见 [FASTGPT_API.md](FASTGPT_API.md)「流式行为」）。原决定中「不向 FastGPT 那边提出」「按上游永远整块返回推进」维持不变，且由推断升级为实证；「不做逐字显示」推翻——**立项前端「打字机」播放**：前端拿到整块文本后在客户端渐进显示，后端零改动。默认规则：速度自适应（播放总时长控制在 1~3 秒，长文放快些）；只播放本轮新收到的回答，历史消息、刷新恢复、断线补回的一律立即全部显示；播放中点停止立刻全部显示；复制拿全文；点赞点踩照常；读屏只播里程碑、不逐字（aria 暴露全文，动画仅视觉层）；播放按块输出＋节流，控制重渲染。状态：**已实现（2026-11-06）**——实际参数：每个周期 60 毫秒；周期数按「目标总时长 = clamp(文本长度 × 15 毫秒, 1 秒, 3 秒)」折算、夹在 17~50；每条消息只播放一次（模块级登记，跨组件重挂载不重播）；`prefers-reduced-motion` 的用户直接全部显示；读屏一次拿到全文（渐显层 `aria-hidden` ＋ sr-only 全文节点），复制、点赞点踩拿 `message.text` 全文。机制与页面行为见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)「打字机播放」。渲染合并批次两条（O1/O2）继续搁置，播放实现若性能不够再一并捡起。
+后端请求上游时固定开启 `detail: true`（[server/src/server/upstream/chat_api.py](../server/src/server/upstream/chat_api.py)），用于提取 `flowNodeStatus` 转为进度帧。上游同时发来的 `flowNodeResponse`（含历史预览）和 `updateVariables`（含 `academy_lesson_id`、`academy_progress`、`cls` 等学生相关变量）属于敏感数据：后端既不转发给前端，也不在任何日志级别（含 `DEBUG=1`）下打印原文，只记录事件名与字节长度（`_SENSITIVE_EVENTS`）。
 
-我们发给上游的请求带 `detail: true`（[server/src/server/upstream/chat_api.py](../server/src/server/upstream/chat_api.py) 的 `events`），为的就是拿 `flowNodeStatus` 转成进度帧。**学生数据的红线**：上游的 `flowNodeResponse`（节点输出明细，含对话历史预览）和 `updateVariables`（工作流变量全量，实测带 academy_lesson_id、academy_progress、cls 等学生数据键）两类事件，任何级别（包括 debug）都不整行写进日志——只记事件名和字节数（`_SENSITIVE_EVENTS`），也绝不转发给页面。
+## 轮次编号
 
-## 轮次编号：一个编号三个地方
+前端每次发起提问都会生成一个 UUID 作为本轮编号（`turnId`）：请求体把它带给后端，后端把它连同提问原文存入 Redis（`h2botapp-chat:{会话id}:turn`），并在请求 FastGPT 时作为 `responseChatItemId` 传给上游，上游将其存为本次 AI 回答记录的 `dataId`。这样前端消息列表、后端 Redis 与 `message` 表、上游历史记录三处共享同一个编号，刷新续传和重发删除都按编号精确匹配。
 
-页面每次发问生成一个 UUID 当这一轮的编号，两处都用它：请求体里带 `turnId`，Redis 里也存着（`h2botapp-chat:{会话id}:turn` 键，连着提问原文一起存）。发给上游时它是请求体里的 `responseChatItemId`——FastGPT 把这个值当作本次回答记录的 `dataId` 存进它的数据库。所以一个编号同时出现在三个地方：页面的消息上、Redis 里、上游的历史里。不管刷新多少次，都能按编号认出「哪一条是当前这一轮」，不靠文字猜。
+单轮问答在 Redis 中使用四个键（[server/src/server/reply_store.py](../server/src/server/reply_store.py)）：
 
-Redis 里这一轮相关的键（[server/src/server/reply_store.py](../server/src/server/reply_store.py)）：
+| 键名 | 用途 |
+|---|---|
+| `h2botapp-chat:{会话id}:status` | 当前轮次状态（线上存储值见下文「状态词表」） |
+| `h2botapp-chat:{会话id}:text` | 已收到的半截回答正文 |
+| `h2botapp-chat:{会话id}:turn` | 当前轮次的编号与用户提问原文 |
+| `h2botapp-chat:{会话id}:stop` | 停止标记（值为轮次编号，60 秒过期） |
 
-| 键                              | 内容                                |
-|---------------------------------|-------------------------------------|
-| `h2botapp-chat:{会话id}:status` | 状态（线上值见「状态词表」一节）    |
-| `h2botapp-chat:{会话id}:text`   | 已经写出来的半截文字                |
-| `h2botapp-chat:{会话id}:turn`   | 这一轮的编号和用户问的话            |
-| `h2botapp-chat:{会话id}:stop`   | 停止标记（值是轮次编号，60 秒过期） |
-
-**幂等**：`POST /api/chat` 拿请求里的编号对一下 Redis 记着的当前轮次——对得上且还在写，回 409「这一场会话还有一轮在写」；对得上且已落定，回一个空流（页面读数据库核对并修正）。同一个编号不会开第二轮：重复点击、页面重发都不会让上游生成两遍。
+同一个轮次编号具有幂等保护：`POST /api/chat` 先比对请求里的 `turnId` 与 Redis 记录的当前轮次编号；若编号相同且仍在生成中，返回 409「这场对话还有一条正在回答」；若编号相同且已经结束，直接返回空流，由前端读取数据库拿到最终结果。因此按钮连点或断网重发同一编号不会让上游重复生成。
 
 ## 同一场会话同时只跑一轮
 
-`POST /api/chat` 把「查有没有一轮在写＋登记这一轮」做成一个原子动作（`reply_store.claim_round`，2026-11-06 起）：一条 `SET … GET` 命令在写状态键的同时原子拿回旧值——旧值是 `streaming` 就是没抢到，回 409；否则抢到，当场完成登记（状态置 streaming、写轮次键、删上一轮的半截文字键，TTL 规矩不变）。以前是先查（`round_in_flight`）后登记（`begin_reply`）两步，两步之间有缝：两个不同编号的请求同时到，能都通过检查、都去登记，同一场会话开出两轮（上游多出一轮对话、半截文字交错着写）。同轮次编号的幂等预检不变（`current_turn_id`＋`round_in_flight`：这一轮已在跑回 409，已落定回空流）。Redis 不通时抢占降级放行，与「读不到按没在写」同一哲学，代价是暂时失去单轮保护。页面收到 409 的处理（问题放回输入框、提示、重读线程）见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)。
+`POST /api/chat` 通过 `reply_store.claim_round` 用单条 `SET … EX … GET` 命令同时完成「检查当前是否已有轮次在运行」和「登记新轮次」：写入 `streaming` 状态的同时原子取回旧状态值。如果旧值是 `streaming`，说明该会话已有另一轮在运行，接口直接返回 409；否则当场占用成功，继续写入 `:turn` 键并清理上一轮残留的 `:text` 键。Redis 暂时连不上时降级放行，保证对话主流程可用，但期间暂停并发单轮限制。
 
-为什么不用 Lua 脚本做原子抢占：生产环境 Redis 用户的 ACL 不放行脚本命令（`evalsha` 实测收到 `NoPermissionError`，见 [FINDINGS.md](FINDINGS.md) 2026-11-06 那条），脚本一降级守卫就整个失效；`SET … GET` 是普通单命令，在既有放行范围内（要求 Redis 服务器 ≥ 6.2，生产环境 8.10.2）。为什么不用 `SET NX`：上一轮落定后状态键活到 TTL 才消失，NX 会永远失败，正常追问开不了轮。
+这里不使用 Lua 脚本（`EVALSHA`），因为生产环境 Redis 账号 `h2bot_app` 的 ACL 未授权脚本类命令（实测调用 `evalsha` 会报 `NoPermissionError`，在降级逻辑下会导致并发限制静默失效，见 [FINDINGS.md](FINDINGS.md) 2026-11-06 条目）；`SET … GET` 是 Redis 6.2 起支持的普通单条命令（生产环境为 8.10.2），在已授权命令集内。也不使用 `SET NX`，因为上一轮结束后状态键会保留到 TTL 到期，用 `NX` 会把正常的后续追问也拦住。
 
-**运行期残留的自动修复**（2026-11-07 起）：占用检查和轮次登记是两步，登记失败不回退占用（代码注释写明），Redis 在两步中间掉线会留下「状态键=streaming、轮次编号键缺失」的残留；`turn.py` 的失败收尾撞上二次取消也可能把状态键留在 streaming。这种残留原先只能等状态键过期（600 秒）或进程重启（启动时有残留键清理，运行期没有），期间这场会话的所有请求都被 409 拒发。现在 `claim_round` 读到旧值是 `streaming` 时会补查一次：对轮次编号键做 `SET … NX`（带同样的过期时间），由 Redis 服务器裁决——登记还在（真有一轮在写），NX 失败，照旧回 409；登记缺失（是残留），NX 成功，本次请求赢得这一轮，补齐其余登记（删上一轮的半截文字）后照常进行。并发裁决为什么不用「先删状态键再重新抢」：两个并发请求同时判出残留时，第二个请求的删除会把第一个请求刚写的状态键删除，两个请求都成功，同一场会话双重占用；编号键上的 `SET NX` 只可能有一个请求成功，另一个 NX 失败照旧 409。补查这一步 Redis 不通时按真有一轮在写处理、拒掉本次请求：宁可多一次 409，不能开出两轮。代价：真在写的轮次多一次对编号键的写入尝试（NX 失败，不写任何值）。整套只用 `set`/`get`/`del` 这些既有命令，都在生产环境 ACL 放行范围内（见 [FINDINGS.md](FINDINGS.md) 2026-11-02、2026-11-06 两条）。
+自修复机制：`claim_round` 先写 `:status` 键、再写 `:turn` 键，若两步之间恰好发生 Redis 瞬断，或后台收尾任务遭遇二次取消，可能留下「`:status` 为 `streaming` 但 `:turn` 键缺失」的半途状态。为避免会话被 409 锁住直到 600 秒 TTL 到期，`claim_round` 在读到旧值为 `streaming` 时会对 `:turn` 键补做一次带相同过期时间的 `SET … NX`：若 `:turn` 键确实存在（真有一轮在跑），`NX` 失败并照常返回 409；若 `:turn` 键缺失（确认为残留状态），只有一个并发请求能 `NX` 成功接管本轮，随后清掉旧 `:text` 键继续执行，其余并发请求仍收到 409。补查这一步如果遇到 Redis 报错，按仍在运行处理并返回 409，避免并发开出两轮。
 
 ## 停止
 
-等回答的时候，发送按钮换成停止按钮。
+等待回答期间，输入区的发送按钮切换为停止按钮。
 
-**页面这边**：每次发问都带一个 `AbortController`，按停止先 `abort()`（正在读的流当场断开），同时调 `POST /api/sessions/{会话id}/abort`，请求体带这一轮的编号（没带编号时服务器自己认当前这一轮）。页面不自己宣布停了——收尾只问服务器「还在写吗」一个问题，以数据库和 done 帧为准（流程细节见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)）。
+前端点击停止时：先对当前流的 `AbortController` 调用 `abort()` 断开读取，同时请求 `POST /api/sessions/{会话id}/abort`（带上当前 `turnId`，未带时后端按当前运行轮次处理），随后通过 `/partial` 与线程刷新读取服务端落定的状态。
 
-**服务器这边**（`abort_session_reply`）：
+后端 `abort_session_reply` 收到停止请求后按三步处理：
 
-1. 先写停止标记（Redis `:stop` 键，值是轮次编号，60 秒过期），再取消正在跑的任务。写标记在前，是为了让「停止请求先到」也生效。
-2. 同时调上游 `POST {访问地址}/v2/chat/stop` 主动叫停，不等它返回（它自己最多等五秒让工作流收尾）。
-3. 取消任务后等这一轮真的收尾（最多两秒），页面随后读到的就是最终状态。任务被取消时中继（`streaming/turn.py` 的 `relay_turn`）把状态记成 `aborted`、done 帧带 `reason: stop`，已经写出来的半截文字留在 Redis 里。
+1. 先在 Redis 写入 `:stop` 停止标记（值为轮次编号，TTL 60 秒），再取消本进程内正在运行的流中继任务。先写标记是为了兼容停止请求比对话请求先到服务器的乱序情况。
+2. 异步调用上游 `POST {访问地址}/v2/chat/stop` 通知 FastGPT 停止工作流，不阻塞等待其 5 秒轮询返回。
+3. 最多等待 2 秒让本地流中继任务完成取消收尾，确保前端紧接着刷新消息时能直接读到已更新的 `aborted` 状态和已生成的半截文字。中继任务被取消时会在 `done` 帧里写入 `status: aborted, reason: stop`。
 
-**为什么要有停止标记**：停止请求和对话请求是两条 HTTP 请求，按到达顺序处理。停止请求先到时，那一轮还没登记、没有任务可取消——光靠「取消任务」停止就没有效果。实测过这种次序（对话请求走新连接、停止请求走空闲连接时，十次里有十次停不掉）。有了标记就不管谁先到：停止请求把编号记下来，后到的对话请求看到编号对得上，自己就不开这一轮（`stop_requested`）。标记按编号认，只对那一轮有效，下一轮照常。
+停止标记解决了两条请求乱序到达的问题：如果对话请求刚发出就被取消（例如对话请求新建连接稍慢、停止请求复用空闲连接先到），停止请求到达时后台任务尚未创建，单靠取消任务会扑空。有了按轮次编号记录的 `:stop` 键后，后到的对话请求在 `claim_round` 占用成功后检查到自身编号已被标记停止，就不会再调用上游，而是直接把提问和 `aborted` 状态写入 `message` 表，并在流里返回一个 `status: aborted, reason: stop, bytes_sent: 0` 的 `done` 帧。
 
-**开轮前被停**的路径也有明确结局：对话请求到达时发现停止标记对得上，这一轮不开，但提问照样登记（刷新以后还能看到「问了什么、这一轮被停了」），数据库里记成 `aborted`，空流里带一个 done 帧（`status: aborted, reason: stop, bytes_sent: 0`）。次序是先原子抢占登记（`claim_round`）、再看停止标记：忙（409）仍然压过停，与旧优先级一致；被停路径不再自己写登记，不会覆盖并发新轮。
+刷新页面或关闭标签页只断开浏览器的 SSE 连接，不触发停止接口；后端会继续接收上游回答并写入 Redis 和数据库，用户回到页面即可续读。
 
-**页面断开不算停止**：刷新页面、关掉标签页也会断开这条流，服务器不取消那一轮，照旧写完、写进 Redis，页面回来还能接上。「停止」必须由页面明确说一声。
+由于上游 v2 工作流每轮启动时会先清除 Redis 停止标记，如果上一轮因超时或断流由后端自动补发了 `v2/chat/stop`，紧接着开启下一轮时，`relay_turn` 会在登记完提问后、请求上游前调用 `stopping.wait_for_stop`（最多等待 7 秒）等上次停止完成，避免迟到的停止标记误停新一轮。这段等待放在后台流任务内，不会阻塞 `/api/chat` 返回响应头，等待期间若用户又点了停止也能立即响应取消。
 
-**v2 的停止机制**：我们现在走上游 v2 接口，v2 的工作流只看 Redis 里的运行态停止标记、不看连接断没断——光断连接停不住上游（实测：不叫停，问 22 字答 684 字；叫停后答 1 字）。停止标记在每轮开始时会被上游调度器先删掉，所以「失败后由后端补发叫停」的会话，下一轮开轮前要等叫停那一下生效（`stopping.wait_for_stop`，最多 7 秒；用户按停止那条路不等——那时上游还好好着，标记写得很快）——标记晚到的话，新开的那一轮会被自己人写的标记中止。2026-11-06 起这段等待从响应头之前挪进了流任务（`relay_turn`：登记提问之后、调上游之前）：响应头不再被压住最长 7 秒，页面等待气泡立刻出现；等待期间被停也走既有的取消清理（aborted＋done 帧）。7 秒上限小于 15 秒心跳，等待期间不发心跳。机制、源码依据和完整实测见 [FASTGPT_API.md](FASTGPT_API.md)「停止机制」。
+流中途失败（超时或连接异常）收尾时，后端同样会在流结束后向上游补发 `v2/chat/stop`（`wait=True`），防止上游继续空跑消耗额度。
 
-**失败以后也去叫上游收手**（`relay_turn` 里，`wait=True`）：一轮失败后上游照旧会把答案写完——token 被无谓消耗，那条记录还会晚到历史里。叫停放在结束流之后发：页面不用等这次调用。
+## 重试与编辑重发
 
-## 重试与编辑重发（协议层面）
+失败轮次的重试、被停轮次的重试以及最后一轮提问的编辑重发，在协议层共用同一个入口：`POST /api/chat` 传入可选字段 `retryOf`（被替换的旧轮次编号），同时用新生成的 `turnId` 开启新一轮。后端不限制旧轮次原先是失败、被停还是已完成。前端界面层的按钮与回滚逻辑见 [MESSAGE_ACTIONS.md](MESSAGE_ACTIONS.md)。
 
-重试和编辑重发是同一条路：`POST /api/chat` 带一个可选的 `retryOf`（要重发的那一轮的编号）。服务器收到以后先删旧轮，再用新的轮次编号开一轮。这条路对失败轮和被停轮同样有效（服务器不检查旧轮的状态）。界面上的重试按钮、编辑框、发送失败回滚全部归 [MESSAGE_ACTIONS.md](MESSAGE_ACTIONS.md)。
+后端在开新轮前调用 `_clear_failed_turn` 同时清理本地和上游的旧轮记录：
 
-**删旧轮**（`_clear_failed_turn`）删两边：我们 `message` 表的两行，加上上游留下的记录。上游那边的删法：
+- 本地直接删除 `message` 表中属于 `retryOf` 的提问与回答两行。
+- 上游侧先按 `dataId == retryOf` 精确删除 AI 回答记录，再一并删除紧挨在它前面的那条用户提问记录（提问记录的 `dataId` 是上游随机生成的）。
+- 如果旧轮在上游工作流跑完前就已中断，上游历史里可能只有提问记录而没有回答记录。此时仅当上游最后一条记录恰好是用户提问、且文本与本地 `message` 表在删除前读出的旧提问原文（`chat_log.read_question`）完全一致时，才将其删除。这里必须用本地表里存的旧原文去比对，不能用本次请求体里的 `message` 字段，因为编辑重发时请求体里装的是修改后的新提问。
+- 匹配不上时不执行上游删除，宁可在上游上下文里多留一条旧记录，也不误删其他轮次。执行删除匹配时直接查询上游，不读本地 5 秒缓存。
 
-- 回答记录的 `dataId` 就是我们的编号，按编号精确删；再删它前面那条提问（提问的编号是 FastGPT 自己的）。
-- 工作流没跑完时上游只留下提问那条记录（「悬空提问」）：只有当它就是最后一条记录时才删。指认它拿**我们自己 `message` 表里读出的这一轮提问原文**去比对（`chat_log.read_question`）——编辑重发时请求体里带的是新文字，拿请求体比对永远比不中（MESSAGE_ACTIONS.md 的方案①）。
-- 找不到就不删：宁可让历史里多一遍问答，也不要删掉别人那一轮。找记录要删的时候不能读缓存（缓存里可能是这一轮之前的那份）。
-
-删旧轮的时机在「等叫停生效」之前（等待已挪进流任务）：上一轮若还被上游写着，这一删可能扑空（答案记录还没生成，只删得掉悬空提问），上游随后写完会多留一条短答案记录——与原「等 7 秒超时放行」时是同一并发状况，尽力而为的语义不变，影响只限上游最近几轮上下文，不影响我们的表和页面显示。
-
-**连接断了要不要重发**（前端 `streamReply` 的规则）：只有服务器明确说「没在写」（`/partial` 回 404，含「没有这一轮」）才带同一个编号重发一次——重发是安全的，服务器按编号幂等，落定过的轮回空流；还在写（200）或问不到服务器（网络错）一律不重发，免得生成两遍，结局交给恢复流程核对并修正数据库。`not-started`（请求没送达服务器）由 `streamReply` 自动重发一次。
-
-**上下文拼接归 FastGPT，不归我们**：请求体里只有当前这一句（`messages` 只带这条用户消息）加 `chatId`，上游自己取这场会话的历史、把最后一条当用户问题。模型能读多少轮由上游 AI 对话节点的 `history` 决定（默认 6 轮），我们这边改不了。依据和源码出处见 [FASTGPT_API.md](FASTGPT_API.md)「历史与上下文」。
+前端在流意外断开时是否自动带原 `turnId` 重发一次（`streamReply`）：只有向 `/partial` 探测明确收到 404（服务端确认该轮未在运行）或请求根本未送达服务器（`not-started`）时，才用同一个 `turnId` 自动重发一次（后端幂等保证已结束的轮次只会返回空流）；若 `/partial` 返回 200（仍在运行）或网络错误（状态未知），一律不自动重发，避免重复生成。
 
 ## 刷新续传与断流恢复
 
-**服务器这边**：进行中的文字住在 Redis 里（`:text` 键，每转发一块就追加），页面断开不影响服务器写完这一轮。`GET /api/sessions/{id}/messages` 返回整场会话的线程：我们自己 `message` 表的历史，加上 Redis 里当前这一轮（`history.merge_current_turn` 按轮次编号对号——表里这一轮已落定就以表为准；编号对得上且还在写，用 Redis 里的半截文字补上；编号对不上就如实降级为 failed，不按文本比对做保底修正；唯一例外是「表里没有这一轮」时的补提问分支，仍按提问文本比对防止把同一条提问显示两遍——维护者已决定保留，2026-11-06）。
+回答生成期间，后端每收到一块正文就追加写入 Redis 的 `:text` 键。`GET /api/sessions/{id}/messages` 返回完整会话消息时，由 `history.merge_current_turn` 把数据库 `message` 表与 Redis 当前轮次按 `turn_id` 合并：表中已结束的轮次直接用表数据；表中状态仍为 `streaming` 且与 Redis 当前 `turn_id` 一致时，拼上 Redis 里的半截正文；表中状态为 `streaming` 但 Redis 已无该轮数据时，返回给前端的展示状态标为 `failed`（当表中尚无该轮行时，补提问分支仍比对一次提问文本以避免重复展示同一句提问）。
 
-**`/partial` 只回答一个问题——这一轮还在写吗**（`read_session_partial`）：
+`GET /api/sessions/{id}/partial`（`read_session_partial`）专门回答「当前会话是否有一轮正在生成」：
 
-- Redis 里状态是 streaming：回 200，`{"status":"streaming","text","turn_id","question"}`，带半截文字和轮次编号。
-- 其余一切情况（写完了/失败/被停/键不存在）：一律 404「这一轮已经不在写了」，页面去读数据库。结局语义不再由这个接口承担：即时结局随流的 done 帧走，永久结局在数据库的 `message.status` 上。
-- Redis 读不通：照旧抛错（500）。那是「问不到服务器」，不是「没在写」，客户端靠状态码区分这两种。
+- Redis 状态为 `streaming` 时返回 HTTP 200，正文为 `{"status": "streaming", "text": "…", "turn_id": "…", "question": "…"}`。
+- 已完成、已失败、已停止或键不存在等所有非运行状态，统一返回 HTTP 404，提示前端直接读数据库获取最终结果。
+- Redis 连接失败时返回 HTTP 500，让前端区分「服务端确认没在写（404）」和「暂时查不到状态（500）」。
 
-**前端**把「问服务器」收敛成一个函数 `probePartial`（[src/api/partial.ts](../src/api/partial.ts)），四种结果：`streaming`（还在写，带 partial）、`idle`（404，服务器明确说没在写）、`unauthorized`（401，会话已失效——服务器可以连通也答了话，页面要走会话过期的处理而不是连接横幅，2026-11-07 起单列）、`unreachable`（网络错等，什么都不知道）。断流后的恢复（`recoverReply`）：问不到服务器 → 保留现场、不删已收到的文字，归连接警示横幅，不替服务器下结论；还在写（编号对得上，或 Redis 里没编号）→ 补上半截文字、接着 500 毫秒轮询；idle → `refreshThread` 以数据库为准核对并修正。轮询节奏、后台标签暂停、断线补查这些页面端细节见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)。
-
-前端解读 `partial.status` 的地方从历史上的 17 处收敛到 0 处：这个接口现在只有一个状态值，结局一律由 done 帧和数据库说。
+前端将 `/partial` 探测封装为 `probePartial`（[src/api/partial.ts](../src/api/partial.ts)），归纳为四种结果：`streaming`（200，附带半截文本，继续每 500 毫秒轮询）、`idle`（404，调用 `refreshThread` 从数据库同步最终结果）、`unauthorized`（401，转入会话过期处理）、`unreachable`（5xx 或网络错误，保留界面已收到的文字并挂出连接警示横幅）。
 
 ## 这一轮的历史从哪儿来
 
-我们自己存了一份：`message` 表（[server/src/server/db/models.py](../server/src/server/db/models.py) 的 `ChatMessage`），一行一条消息（提问、回答、轮次编号、状态、顺序号）。
+所有对话消息都持久化在本仓库 PostgreSQL 的 `message` 表（ORM 模型 `ChatMessage`，定义在 [server/src/server/db/models.py](../server/src/server/db/models.py)），每条提问和回答各占一行，记录角色、文本、`turn_id`、状态和递增序号 `seq`。
 
-- 模型看到的上下文还是 FastGPT 拼的（我们传 chatId，最近 6 轮由上游节点设置决定）；页面显示的历史从我们这张表来。FastGPT 清空数据库、上游出故障，页面照样看得见。数据库自己读不到时如实回 503（2026-11-06 起），不再拿「200＋空历史」把故障伪装成空会话。
-- 写数据库不在流里面：进行中的文字住 Redis，一轮落定以后才写表（`streaming/turn.py` 的 `settle_round` 起单独任务——这一轮的任务可能正被取消，在它里面写数据库会写不成）。时机和量：一轮开始写两行（提问、回答的位置，`begin_round`，状态 streaming），一个事务；落定改这两行（文字和状态，`finish_round`），一个事务。本机 PostgreSQL 实测一次查询中位 0.30 毫秒。
-- 旧会话第一次读到的时候，把上游那一份复制一份过来（`history.backfill_session`），之后以我们这份为准。想把没人再打开过的旧会话一次复制完：在 `server/` 里执行 `uv run python -m server.db.backfill`。回填的老消息没有轮次编号（上游记录映射不到），页面对此有保底处理（见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md) 的「轮询与断线补查」和 [MESSAGE_ACTIONS.md](MESSAGE_ACTIONS.md) 的点赞点踩边界）。
+- 模型推理时的上下文仍由 FastGPT 按 `chatId` 自行截取最近 6 轮；前端页面渲染的消息列表直接查本地 `message` 表。即使上游历史被清空或上游暂时故障，用户仍能查看以往对话。若本地数据库自身不可用，接口直接返回 503，不把数据库故障伪装成空会话。
+- 数据库写入不放在流式转发循环内：一轮开始时在一个事务里插入提问和空回答两行（`begin_round`，初始状态 `streaming`）；流式期间只写 Redis；一轮结束时由独立后台任务 `settle_round` 在一个事务里把最终文本和结局状态写回这两行（`finish_round`），不受流任务取消的影响。
+- 在引入 `message` 表之前创建的旧会话，首次被打开时由 `history.backfill_session` 从上游拉取一次历史并写入本地表，后续即读本地表；也可在 `server/` 下手动运行 `uv run python -m server.db.backfill` 批量补录从未重新打开过的老会话。回填的旧消息没有 `turn_id`，前端在续传定位和隐藏点赞点踩按钮时均已做兼容处理。
 
-## 卡死行核对
+## 异常中断遗留的 streaming 行处理
 
-进程死在半路时，表里会留下状态是 streaming 的行（`begin_round` 的设计意图就是「进程中途死了，表里留着这一轮的提问」），Redis 键过期后没人再来落定它。两层核对：
+如果服务进程在一轮生成途中崩溃或被强制终止，`message` 表里会留下 `status = 'streaming'` 的行。系统通过两层机制清理：
 
-- **读时保底处理**（`history.merge_current_turn`）：表里 streaming 的行，Redis 的 partial 为空或编号对不上，说明这一轮实际上已经不在写了——展示层降级为 failed（不写数据库），页面因此出现「消息生成失败 + 重试」而不是永远的等待气泡。编号对得上的行不降级：Redis 里那份状态更新，照实合并。
-- **启动核对**（lifespan 里的 `chat_log.fail_stuck_rounds`）：单进程前提下，进程重启时不可能有「还在写」的轮次，表里所有 streaming 行必是已中止却仍标着「在写」的轮次，一条 UPDATE 全标成 failed。
+- 读取时降级（`history.merge_current_turn`）：查询消息列表时，若表里某行是 `streaming`，但 Redis 中没有对应的进行中轮次，接口在返回给前端的数据里直接将其标为 `failed`，页面显示「消息生成失败」和重试按钮，不会一直卡在思考气泡。
+- 启动时清理（`lifespan.py`）：单进程部署前提下，服务刚启动时不可能有正在运行的轮次。启动流程会执行 `chat_log.fail_stuck_rounds` 将表里残留的所有 `streaming` 行批量更新为 `failed`，同时调用 `reply_store.clear_leftover_round_keys`（扫描 `h2botapp-chat:` 下 `:status`、`:text`、`:turn`、`:stop` 四类键并删除，失败仅记警告不阻塞启动），避免进程重启后 600 秒内 `/partial` 仍误报 200。
 
-### 轮次键 TTL 与崩溃窗口
+`:status`、`:turn`、`:text` 三个 Redis 键的过期时间均为 `REDIS_KEY_TTL_SECONDS`（默认 600 秒），每次追加正文块（`append_chunk`）和结束标记（`mark_finished`）时都会刷新 TTL；`:stop` 键固定 60 秒过期。上游实测最长单轮静默约 23 秒，远小于 600 秒；极端情况下若一轮静默超过 600 秒导致 Redis 键提前过期，并发限制和同编号幂等会失效，同编号重发将走 `begin_round` 清理旧行后重新生成。
 
-- `:status` / `:turn` / `:text` 三个轮次键的 TTL 是 `REDIS_KEY_TTL_SECONDS`（env 注入，生产环境 600 秒）：内容块到达（`append_chunk`）和轮次落定（`mark_finished`）会刷新；**进度帧不碰 Redis**（进度不算正文）。停止标记 `:stop` 是另一个 60 秒的短 TTL。
-- 理论边界：一轮直到 TTL 都没有任何内容块（只有进度帧或纯静默超过 600 秒），键会提前过期——单轮 409 守卫（`claim_round`）和同轮次编号幂等失效，同编号重发会走 `begin_round` 的删旧行路径重生成。实测上游最长静默约 23 秒（FastGPT 整块输出），600 秒远大于任何实测值；记录为结构边界，不是生产环境 bug。
-- 崩溃窗口：2026-11-06 起堵上。原来启动核对只清数据库、不清 Redis——崩溃后最长 600 秒内 `/partial` 仍答 200，页面对着卡死的轮次继续轮询。现在启动核对（lifespan）顺带清 Redis 的轮次键（`reply_store.clear_leftover_round_keys`：SCAN `h2botapp-chat:` 前缀下 `:status`/`:text`/`:turn`/`:stop` 四种后缀批量删；无论清了几个都记一行 info，Redis 失败只警告、不阻止启动）。安全依据与数据库侧启动核对同一条：单进程前提下，进程刚启动时不可能真有轮次在写，那些键必是残留的。
+## 状态词表
 
-## 状态词表：一个模块拥有四个词
+[server/src/server/turn_status.py](../server/src/server/turn_status.py) 统一定义 `streaming`、`completed`、`failed`、`aborted` 四个状态常量，供数据库 `message.status`、`turn_summary` 日志行以及 SSE `done` 帧共用。
 
-[server/src/server/turn_status.py](../server/src/server/turn_status.py) 独家拥有 `streaming` / `completed` / `failed` / `aborted` 四个词：数据库 `message.status`、Redis 的 `:status` 键、`turn_summary` 日志行的 outcome 和 done_status、流里 done 帧的 status，说的都是这四个词，一律从这里读。早先 reply_store（写完用 `finished`）和 chat_log（写完用 `completed`）各有一套、app.py 里两套并排 import 的日子结束了。
-
-唯一例外是 Redis 的线上值：「写完了」历来写的是 `"finished"`，滚动部署时新旧进程会交错读写，线上值保持不变——reply_store 在自己的边界上做一次映射（写出去 `finished`、读进来映射成 `completed`），`"finished"` 这个词不出 reply_store。
-
-状态由此收敛成四份、各管一段：**流（done 帧）说结局、数据库存档、Redis 只管「正在写」、页面从流和数据库取内容**。
+唯一的历史兼容映射在 `reply_store.py` 内部：Redis `:status` 键在线上把正常完成存为字符串 `"finished"`，`reply_store` 在读写边界处将其与 `completed` 互转，模块外部不再出现 `"finished"`。
 
 ## 降级与超时
 
-- **Redis 不通时降级**：半截回复是可选的，Redis 写失败只记警告，聊天照常走（`reply_store` 的 `_tolerate`）；页面上会出现一条常驻横幅「半截回答功能不可用」。Redis 客户端连接不通要马上知道（连接、读写都是 2 秒超时，不重试——默认的连接重试会让一次失败的写入等 3.7 秒）。2026-11-06 起客户端换成 `redis.asyncio`：慢 Redis 卡的只是 await 它的那一个协程，不再阻塞事件循环（同步客户端时代一次慢调用会放大成全站卡顿）。
-- **状态接口**：`GET /api/status` 报 `{"database": "ok"|"unavailable", "reply_store": "ok"|"unavailable"}`。不需要登录，只带 cookie 也不刷新登录有效期（它是心跳）。页面每 30 秒查一次、标签页重新可见时补查（见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)）。
-- **上游记录的 5 秒缓存：已退出页面历史主路径，代码保留**。页面历史改为从我们自己的 `message` 表来之后（见「这一轮的历史从哪儿来」），主路径 `GET /api/sessions/{id}/messages` 直读数据库、不经过这份缓存，当初防「刷新风暴给上游造成过大压力」的进程内缓存（[FINDINGS.md](FINDINGS.md) 2026-10-30 那条）失去存在理由。缓存本体（`history.py` 的 `records_cache`，5 秒有效期）没有删除：`session_records` 每次读上游都无条件写入；现在唯一读它的地方是旧会话首次打开时的补录（`backfill_session`，数据库里没有记录才从上游取一次、写进数据库）；删上游记录成功后的失效逻辑也还在（`routes/chat.py` 的 `records_cache.pop`，删成功就把这场会话的缓存条目去掉）。旧会话回填一次写进数据库，之后不会重复问上游。
-- **非流式端点的上游失败一律 502，删会话例外**：要问上游的非流式端点，上游失败统一回 502——老会话补录（`GET /api/sessions/{id}/messages` 在表里没有记录时走 `backfill_session`）和点赞点踩反馈（`POST /api/sessions/{id}/feedback`）。删会话是例外：删除顺序重排成「先本地后上游」之后，上游删失败只记一行警告、照样回 204——会话已经从用户眼前消失，回错误码只会让页面把一场已经不存在的会话显示成「删除失败」（`routes/sessions.py` 的 `delete_session`，理由在它自己的注释里）。流式 `/api/chat` 的上游失败不走 HTTP 错误码，表现为「流提前结束」，done 帧如实报 failed（reason: upstream）。
-- **对上游的三个超时**（[server/src/server/upstream/client.py](../server/src/server/upstream/client.py)）：连接 10 秒；读 30 秒（等第一个字节、两块字之间都是它，`.env` 里 `FASTGPT_READ_TIMEOUT_SECONDS` 可调）。原来 `read=None` 无限等，上游接了连接一直不吭声时这一轮会永远卡死。上游没有「这一轮还在不在跑」的查询接口，读超时是我们唯一的本地手段。
+- Redis 故障降级：半截回答缓存属于可降级能力，Redis 读写报错时 `reply_store._tolerate` 只记录警告日志，不中断对话流，前端顶部状态检查检测到后会在输入区上方显示服务降级提示。Redis 客户端采用异步 `redis.asyncio`，连接与读写超时均设为 2 秒且关闭自动重试，单次慢请求只挂起当前协程，不会阻塞整个事件循环。
+- 健康状态接口：`GET /api/status` 返回 `{"database": "ok"|"unavailable", "reply_store": "ok"|"unavailable"}`，无需登录，带了 `login` cookie 也不会触发令牌续期。前端每 30 秒轮询一次，并在标签页切回前台或网络恢复时主动探测。
+- 上游历史 5 秒缓存：`history.py` 中的进程内缓存 `records_cache`（有效期 5 秒）目前仅在旧会话首次打开触发 `backfill_session` 时可能命中；常规 `GET /api/sessions/{id}/messages` 直接查本地数据库，不经过该缓存。重试删掉上游记录后仍会调用 `records_cache.pop` 清除对应缓存项。
+- 非流式接口的上游错误码：老会话首次回填和提交点赞点踩反馈在遇到上游报错时统一返回 HTTP 502。删除会话（`routes/sessions.py` 的 `delete_session`）是例外，采用「先删本地数据库、再删上游历史」的顺序，上游删除失败只记警告日志，仍向前端返回 204，避免本地已删的会话在界面上报删除失败。
+- 上游请求超时（[server/src/server/upstream/client.py](../server/src/server/upstream/client.py)）：TCP 连接超时 10 秒，读取超时默认 30 秒（可通过 `.env` 的 `FASTGPT_READ_TIMEOUT_SECONDS` 调整，同时约束首个字节等待和相邻两块数据之间的最大间隔）。
 
 ## 单进程前提
 
-进行中任务登记簿（`streaming/registry.py` 的 `running`、`settle_tasks`）、停止相关的任务与等待（`streaming/stopping.py` 的 `stop_tasks`、`pending_stops`）、推送总线（`pushbus.py` 的订阅表）都是进程内状态。多 worker 的话，对话请求和停止请求可能落在不同进程，「停止」就找不到那个任务，推送也只覆盖本进程的订阅者；启动核对（含 Redis 残留轮次键清理）和令牌清扫的定时任务也按单进程设计（不需要分布式锁）。这是前提不是 bug——别以后有人顺带加 `--workers 4`（server/AGENTS.md「边界」有同一条规矩）。
+运行中流任务表（`streaming/registry.py` 的 `running`、`settle_tasks`）、停止任务等待表（`streaming/stopping.py` 的 `stop_tasks`、`pending_stops`）以及登录态推送总线（`pushbus.py`）全部保存在单进程内存中；启动时的残留 `streaming` 行与 Redis 轮次键清理、每 600 秒一次的过期令牌清扫也都按单进程无锁运行设计。因此生产启动 uvicorn 时不能添加 `--workers` 多进程参数（见 [server/AGENTS.md](../server/AGENTS.md)「边界」）。
 
-## 设计原则
+## 设计要点
 
-这一层有几处做对了，改的时候不要推翻：
+改动流式链路时需保持以下不变量：
 
-- **轮次编号幂等**：同一个编号不会开第二轮，挡住重复点击、页面重发导致上游生成两遍。
-- **停止标记按轮次编号认**：停止请求和对话请求谁先到都对。
-- **失败以后也去叫上游收手**：不叫停的话 token 被无谓消耗，那条记录还会晚到历史里。
-- **我们自己存了一份历史**：FastGPT 清空数据库、上游出故障，页面照样看得见。
-- **页面断开时服务器继续写完**：写进 Redis，刷新能接上。
-- **结局随流明说**：done 帧让页面不靠「流怎么断的」反推结局；四份状态各管一段，不再互相猜。
-- **坏帧只丢自己**：前端解析器对每一帧独立解析，一帧坏 JSON 不拖累同事件里的其他行，done 帧字段不合就整帧忽略——宁可没收到结局，不能解出一个错误的结局。
+- 同一个 `turnId` 绝不触发第二次上游生成，依靠编号幂等抵消重复点击与断线重发。
+- 停止标记按 `turnId` 写入 Redis，确保停止请求与对话请求无论谁先到达服务器都能生效。
+- 流中途报错或超时后也要向上游补发 `v2/chat/stop`，避免后台继续空跑消耗额度。
+- 页面展示的历史消息以本地 `message` 表为准，不依赖上游历史接口在线。
+- 浏览器断开 SSE 连接（刷新或关页）不等于用户点击停止，后台继续收完本轮并落库。
+- 流内通过 `done` 帧显式传递结局，前端解析器逐帧容错，单行损坏的 JSON 不影响后续帧，格式不合法的 `done` 帧直接丢弃。
 
 ## 已知限制
 
-- **被停轮的悬空提问**：上游会把这一轮的「用户提问」记进它自己的历史，即使这一轮被中止了。刷新之后线程里可能看得到一条没有回答的提问（我们自己的表记得更全：半截回答和被停标志都留着）。被停轮之后用户又问了别的，悬空提问不再是上游最后一条记录，重试也不会删它——它会留在上游的上下文里。
-- **done 帧与数据库可能不一致**：失败后归档核对可能把数据库改成 completed，done 帧已经说过的 failed 不回改。页面的即时显示（失败 + 重试）和刷新后的显示（完整答案）因此可能不同，这是决定过的分工，不是缺陷。
-- **逐字显示改走前端播放**：上游永远整块返回，且经 DSL 分析确认是其审查管线的必然产物（2026-11-05，根本原因见 [FASTGPT_API.md](FASTGPT_API.md)「流式行为」）；原「逐字输出搁置」的决定同日变更为前端「打字机」播放方案（已于 2026-11-06 实现：每个周期 60 毫秒、周期数 17~50、目标总时长 clamp(文本长 × 15 毫秒, 1 秒, 3 秒)，规则与实际参数见上文「上游整块返回答案」的决定变更记录，页面行为见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)「打字机播放」）；渲染合并批次两条仍搁置，调研原文见 [improvement-research/frontend-chat.md](improvement-research/frontend-chat.md) O1/O2 的注记。
+- 被停轮次在上游残留单条提问：用户点击停止或流中途中断时，上游往往已经把该轮提问写进了它自己的历史表。如果用户没有立即重试或编辑这一轮，而是继续发了新的提问，这条没有回答的旧提问就不再是上游最后一条记录，后续也不会被清理，会留在上游的 6 轮上下文窗口内（本地 `message` 表则完整保留了提问、半截回答和停止标记）。
+- `done` 帧与刷新后的数据库状态可能不同：流中途断开时 `done` 帧已即时报出 `failed`，若事后上游核对发现上游其实写完了全文，数据库会改为 `completed`，刷新页面后将直接看到完整回答。
+- 上游固定整块返回正文：受上游答案审查工作流限制，后端无法从 FastGPT 拿到逐字流，渐进阅读效果由前端打字机播放组件在浏览器侧完成（见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)「打字机播放」）。
