@@ -1,6 +1,6 @@
 import {CircleAlert} from 'lucide-react';
 import {useEffect, useRef, useState} from 'react';
-import type {LoginOutcome} from '../../api/failure.ts';
+import {errorLang, type LoginOutcome} from '../../api/failure.ts';
 import logoUrl from '../../assets/H-Squared_Bot_Vector.svg';
 import {useTurnstile} from '../../hooks/use-turnstile.ts';
 import {translations} from '../../i18n/index.ts';
@@ -168,7 +168,7 @@ export function LoginScreen({
             <p
               className="m-0 flex items-center gap-1.5"
               role="alert"
-              lang={shownError === text.connectionError ? htmlLang[locale] : 'zh-Hans'}
+              lang={errorLang(shownError, locale)}
             >
               <CircleAlert className="size-4 shrink-0 text-error" aria-hidden="true" />
               <span>{shownError}</span>

@@ -1,7 +1,7 @@
 import {Component, type ErrorInfo, type ReactNode} from 'react';
 import {translations} from '../../i18n/index.ts';
 import {readCachedProfile} from '../../session/profile-cache.ts';
-import {localeFromSystem} from '../../type/locale.ts';
+import {htmlLang, localeFromSystem} from '../../type/locale.ts';
 
 type PageBoundaryState = {failed: boolean};
 
@@ -27,7 +27,10 @@ export class PageBoundary extends Component<{children: ReactNode}, PageBoundaryS
     const locale = readCachedProfile()?.locale ?? localeFromSystem();
     const text = translations[locale];
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-4 bg-stone-100 p-6">
+      <div
+        className="flex h-full flex-col items-center justify-center gap-4 bg-stone-100 p-6"
+        lang={htmlLang[locale]}
+      >
         <p className="m-0 text-base">{text.pageError}</p>
         <button type="button" className="btn btn-primary" onClick={() => location.reload()}>
           {text.refreshPage}

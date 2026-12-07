@@ -74,12 +74,10 @@ export function AvatarPicker({
         className="size-20 shrink-0 rounded-full border border-base-300 bg-base-200 object-cover"
       />
       <div className="flex min-w-0 flex-col items-start">
-        {username ? (
-          <p className="m-0 truncate text-lg" lang={htmlLang[locale]}>
-            {username}
-          </p>
-        ) : null}
-        <p className="m-0 mt-4 text-xs text-stone-500">{text.avatarHint}</p>
+        {username ? <p className="m-0 truncate text-lg">{username}</p> : null}
+        <p className="m-0 mt-4 text-xs text-stone-500" lang={htmlLang[locale]}>
+          {text.avatarHint}
+        </p>
         <div className="mt-2 flex flex-wrap gap-2">
           <input
             ref={inputRef}
@@ -98,6 +96,7 @@ export function AvatarPicker({
           <button
             type="button"
             className="btn btn-sm btn-outline"
+            lang={htmlLang[locale]}
             disabled={busy}
             onClick={() => {
               inputRef.current?.click();

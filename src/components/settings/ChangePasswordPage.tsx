@@ -1,5 +1,6 @@
 import {CircleAlert, CircleCheck, Eye, EyeOff, TriangleAlert} from 'lucide-react';
 import {useState} from 'react';
+import {errorLang} from '../../api/failure.ts';
 import {format, translations} from '../../i18n/index.ts';
 import {htmlLang, type Locale} from '../../type/locale.ts';
 import {PasswordStrength} from './PasswordStrength.tsx';
@@ -66,8 +67,10 @@ export function ChangePasswordPage({
   const shownError = gateError ?? error;
   // 门槛错误和连接保底文案都是本地三语文案，按界面语言标注；其余的服务端
   // 消息（detail）固定是简体中文，标 zh-Hans 让浏览器按中文字体渲染。
-  const localizedError = shownError === gateError || shownError === text.connectionError;
-  const shownErrorLang = localizedError ? htmlLang[locale] : 'zh-Hans';
+  const shownErrorLang =
+    shownError === gateError || shownError === null
+      ? htmlLang[locale]
+      : errorLang(shownError, locale);
 
   // 密码框右侧的「显示密码」开关。type=button：别把表单提交带出去。
   function revealToggle(shown: boolean, toggle: () => void) {

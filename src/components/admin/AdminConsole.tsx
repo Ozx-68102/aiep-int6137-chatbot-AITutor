@@ -8,7 +8,13 @@ import {
   type AdminAccount,
   type ResetPasswordResult,
 } from '../../api/admin.ts';
-import {connectionFailure, explain, type LoginOutcome} from '../../api/failure.ts';
+import {
+  connectionFailure,
+  errorLang,
+  explain,
+  sessionExpiredText,
+  type LoginOutcome,
+} from '../../api/failure.ts';
 import {ApiError} from '../../api/http.ts';
 import {useDocumentMeta} from '../../hooks/use-document-meta.ts';
 import {translations} from '../../i18n/index.ts';
@@ -93,7 +99,7 @@ export function AdminConsole() {
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         // 登录过期：带着服务器给的说法回登录表单。
-        enterLoginForm(error.detail);
+        enterLoginForm(sessionExpiredText(error, locale));
         return;
       }
       setRefreshError(explain(error, locale, text.connectionError));
@@ -228,7 +234,7 @@ export function AdminConsole() {
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         // 登录过期：关掉弹窗，带着服务器给的说法回登录表单。
-        enterLoginForm(error.detail);
+        enterLoginForm(sessionExpiredText(error, locale));
         return true;
       }
       // 404「找不到这个账号」这类错误显示在弹窗里，名单原样留着。
@@ -304,7 +310,7 @@ export function AdminConsole() {
         <p
           className="m-0 flex items-center gap-1.5"
           role="alert"
-          lang={refreshError === text.connectionError ? htmlLang[locale] : 'zh-Hans'}
+          lang={errorLang(refreshError, locale)}
         >
           <CircleAlert className="size-4 shrink-0 text-error" aria-hidden="true" />
           <span>{refreshError}</span>

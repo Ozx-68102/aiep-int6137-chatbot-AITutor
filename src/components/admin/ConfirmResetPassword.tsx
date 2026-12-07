@@ -1,5 +1,6 @@
 import {CircleAlert} from 'lucide-react';
 import {useState} from 'react';
+import {errorLang} from '../../api/failure.ts';
 import {translations} from '../../i18n/index.ts';
 import {htmlLang, type Locale} from '../../type/locale.ts';
 import {CloseButton} from '../close-button/CloseButton.tsx';
@@ -65,11 +66,7 @@ export function ConfirmResetPassword({
           {text.resetConfirm}
         </p>
         {error ? (
-          <p
-            className="m-0 flex items-center gap-1.5"
-            role="alert"
-            lang={error === text.connectionError ? htmlLang[locale] : 'zh-Hans'}
-          >
+          <p className="m-0 flex items-center gap-1.5" role="alert" lang={errorLang(error, locale)}>
             <CircleAlert className="size-4 shrink-0 text-error" aria-hidden="true" />
             <span>{error}</span>
           </p>

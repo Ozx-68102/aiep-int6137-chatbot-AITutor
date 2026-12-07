@@ -1,5 +1,5 @@
 import {translations, type Messages} from '../i18n/index.ts';
-import type {Locale} from '../type/locale.ts';
+import {htmlLang, type Locale} from '../type/locale.ts';
 import {ApiError, TransportError, UnexpectedResponseError} from './http.ts';
 
 /**
@@ -106,6 +106,13 @@ export function sessionExpiredText(error: unknown, locale: Locale): string {
     return translations[locale].accountDisabled;
   }
   return translations[locale].sessionExpired;
+}
+
+export function errorLang(message: string, locale: Locale): string {
+  if (locale === 'zh-CN') {
+    return htmlLang[locale];
+  }
+  return Object.values(translations[locale]).includes(message) ? htmlLang[locale] : 'zh-Hans';
 }
 
 /** 登录提交的三种结局，表单拿它决定按钮的下一步：'ok' 进应用；'failure' 是

@@ -1,6 +1,6 @@
 import {CircleAlert, TriangleAlert} from 'lucide-react';
 import {useState} from 'react';
-import {explain} from '../../api/failure.ts';
+import {errorLang, explain, sessionExpiredText} from '../../api/failure.ts';
 import {ApiError} from '../../api/http.ts';
 import {changePassword} from '../../api/profile.ts';
 import {format, translations} from '../../i18n/index.ts';
@@ -59,8 +59,10 @@ export function ChangeMyPasswordDialog({
   const shownError = gateError ?? error;
   // 门槛错误和连接保底文案都是本地三语文案，按界面语言标注；其余的服务端
   // 消息（detail）固定是简体中文，标 zh-Hans 让浏览器按中文字体渲染。
-  const localizedError = shownError === gateError || shownError === text.connectionError;
-  const shownErrorLang = localizedError ? htmlLang[locale] : 'zh-Hans';
+  const shownErrorLang =
+    shownError === gateError || shownError === null
+      ? htmlLang[locale]
+      : errorLang(shownError, locale);
 
   // 每次打开都是干净的一张表单：上一次输的密码和错误提示都不留。open 变了
   // 就在渲染里把状态调过来（Modal.tsx 同款做法），不用效果，避免级联渲染。
@@ -105,7 +107,7 @@ export function ChangeMyPasswordDialog({
     } catch (submitError) {
       if (submitError instanceof ApiError && submitError.status === 401) {
         // 登录态已失效：回登录界面，带上服务器给的说法。
-        onReLogin(submitError.detail);
+        onReLogin(sessionExpiredText(submitError, locale));
         return;
       }
       // 旧密码不对、两次不一致、太频繁（429）、连不上：都显示在弹窗里。
