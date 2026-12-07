@@ -198,8 +198,10 @@ async def abort_session_reply(
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     # 告诉上游停下。v2 的停止是运行态标记，上游看到就收手；v1 只能靠断连接，
-    # 那一招在 v2 上不管用。这个接口自己会等上游收尾（最多五秒），所以不等它。
-    ask_upstream_to_stop(session_id)
+    # 那一招在 v2 上不管用。叫停在后台跑，不压这个接口的返回；wait=True
+    # 让用户停完马上重试或接着问时，新一轮先等上游放开生成锁再开始，
+    # 不然上游会回 chatIsGenerating（FastGPT v4.17.4 起有会话级生成锁）。
+    ask_upstream_to_stop(session_id, wait=True)
 
     for running in task:
         running.cancel()

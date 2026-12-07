@@ -1,4 +1,5 @@
-"""对话的两个上游接口：events（流式回答）和 stop_chat（叫停这一轮）。
+"""对话的三个上游接口：events（流式回答）、stop_chat（叫停这一轮）和
+is_generating（查上游这场会话是否还在生成）。
 
 方法是 ChatApiMixin 上的，由 client.py 的 FastGPT 类组合使用；
 连接属性（_client、_base_url、_app_id）由 FastGPT 类提供。
@@ -136,12 +137,13 @@ class ChatApiMixin:
     async def stop_chat(self, chat_id: UUID) -> bool:
         """让上游停下这一轮。
 
-        v2 的停止是一个运行态标记（Redis 里的
-        `agent_runtime_stopping:{appId}:{chatId}`），工作流每 100 毫秒看一眼，
-        到下一个节点边界就收手。v1 只能靠断连接，那招在 v2 上不管用
-        （v2 不看连接状态）。
+        v2 的停止是一个运行态标记（Redis 里的停止键，由 FastGPT
+        自己读写），工作流每 100 毫秒看一眼，到下一个节点边界就收手。
+        v1 只能靠断连接，那招在 v2 上不管用（v2 不看连接状态）。
 
-        这个接口自己会等工作流收尾，最多等五秒 —— 所以调用方不要等它的返回。
+        v4.17.4 的这个接口写完标记就返回（实测约 130 毫秒），不等工作流
+        收尾：返回时上游多半还占着这场会话的生成锁，要等放开锁用
+        is_generating。
         """
         try:
             response = await self._client.post(
@@ -163,3 +165,31 @@ class ChatApiMixin:
             if isinstance(data, dict) and data.get("success") is True:
                 return True
         return False
+
+    async def is_generating(self, chat_id: UUID) -> bool:
+        """上游这场会话是不是还占着生成锁（chatGenerateStatus == 0）。
+
+        锁没放开时发新一轮，上游会在流里回 chatIsGenerating 错误。
+        会话不存在时上游返回空列表，算没在生成。查询失败也算没在生成：
+        这是等待用的查询，查不到就放行，不能把调用方卡住。
+        """
+        try:
+            response = await self._client.post(
+                join_url(self._base_url, "core/chat/history/getHistoryStatus"),
+                json={"appId": self._app_id, "chatIds": [str(chat_id)]},
+            )
+            if response.status_code != 200:
+                logger.warning("FastGPT 状态查询返回 %s", response.status_code)
+                return False
+            body = _read_body(response, "is_generating")
+        except (httpx2.HTTPError, FastGPTError) as exc:
+            logger.warning("FastGPT 状态查询失败 %s：%s", chat_id, exc)
+            return False
+        data = body.get("data") if isinstance(body, dict) else None
+        items = data.get("list") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return False
+        return any(
+            isinstance(item, dict) and item.get("chatGenerateStatus") == 0
+            for item in items
+        )
