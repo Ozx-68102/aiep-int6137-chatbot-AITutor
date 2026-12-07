@@ -168,9 +168,9 @@ export function useSessionActions(deps: SessionActionsDeps) {
         ),
       );
     } catch (error) {
-      // 回滚：pinned 恢复成点击时的样子（!pinned）。原来的 pinnedAt 没有
-      // 快照，恢复成 null——罕见的回滚场景下只影响这条会话在置顶组里的
-      // 先后，可忽略（docs/improvement-research/frontend-app.md 的 O11）。
+      // 回滚：pinned 恢复成点击前的状态（!pinned）。原来的 pinnedAt 没有
+      // 快照，恢复成 null。罕见的回滚场景下只影响这条会话在置顶组里的
+      // 先后，可以忽略。
       setSessions((current) =>
         current.map((session) =>
           session.id === id ? {...session, pinned: !pinned, pinnedAt: null} : session,

@@ -62,7 +62,7 @@ function codeLanguage(children: ReactNode): string | null {
   return null;
 }
 
-/** 从 React 子树递归抽字符串（improvement-research frontend-chat N4 的做法）：不序列化 DOM。 */
+/** 从 React 子树递归提取字符串，不序列化 DOM。 */
 function nodeText(node: ReactNode): string {
   if (typeof node === 'string') {
     return node;
@@ -79,8 +79,8 @@ function nodeText(node: ReactNode): string {
 /**
  * 代码块：外面包一层相对定位的容器，右上角一个复制按钮；命中已注册语言
  * 且高亮 chunk 已加载时用 react-syntax-highlighter 渲染，否则原样 <pre>
- * （markdown.css 的深色底样式是多一层保护）。流式期间未闭合的代码块也会早早
- * 出现复制按钮，无害（N4）。
+ * （markdown.css 的深色底样式作为兜底）。流式期间未闭合的代码块也会早早
+ * 出现复制按钮，不影响使用。
  */
 function CodeBlock({
   children,

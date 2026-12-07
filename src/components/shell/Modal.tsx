@@ -10,9 +10,8 @@ type Phase = 'closed' | 'open' | 'closing';
 const openPanels: HTMLElement[] = [];
 
 // 背景滚动锁计数：最后一个弹窗关闭才恢复 body 滚动。overflow: hidden 在
-// 移动端 Safari 上不保留滚动位置（解锁后跳回顶部），是已知的小瑕疵，
-// 先接受（docs/improvement-research/frontend-app.md P6 提到 position: fixed
-// 的替代方案，代价更大，这里不做）。
+// 移动端 Safari 上不保留滚动位置（解锁后跳回顶部），是已知的小问题，
+// 先接受（改用 position: fixed 代价更大，这里不做）。
 let bodyScrollLocks = 0;
 let bodyOverflowBeforeLock = '';
 

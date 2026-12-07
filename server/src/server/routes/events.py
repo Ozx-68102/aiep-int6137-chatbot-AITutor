@@ -1,10 +1,9 @@
 """会话状态通道：GET /api/events，服务器主动推「你的登录态没了」。
 
-协议按 docs/ACCOUNT_MANAGEMENT.md「会话状态通道」一节的设计（
-docs/improvement-research/backend-api.md N5 引用同一份设计稿）：
-SSE 命名事件 state，传的是状态不是一次性事件——连上就先推一次当前
-状态，断线期间错过推送的客户端重连时天然补齐。总线住在
-server/pushbus.py：进程内存实现，依赖单 worker 硬性规定。
+协议按 docs/ACCOUNT_MANAGEMENT.md「会话状态通道」一节的设计：
+SSE 命名事件 state，传的是当前状态，连上就先推一次，断线期间错过
+推送的客户端重连时直接补齐。总线放在 server/pushbus.py，用进程内存
+实现，依赖单 worker 运行规定。
 """
 
 import asyncio

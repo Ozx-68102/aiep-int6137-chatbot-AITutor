@@ -3,8 +3,7 @@
  *
  * 这个文件只被 MarkdownText.tsx 在第一个「语言命中注册表」的代码块渲染时
  * 动态 import()，Vite 会把它连同高亮库、语言语法和主题打包成一个独立
- * chunk：主包体积不涨（docs/improvement-research/frontend-chat.md N4
- * 的注记、docs/TECH.md「代码高亮」条）。
+ * chunk，主包体积不涨（见 docs/TECH.md「前端」的代码高亮说明）。
  *
  * 注册的语言集很小：python、javascript、typescript、java。同一份清单在
  * MarkdownText.tsx 的 HIGHLIGHT_LANGUAGES 里静态复制了一份（那边要在
