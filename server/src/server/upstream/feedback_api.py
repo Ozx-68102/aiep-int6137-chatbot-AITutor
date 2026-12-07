@@ -34,7 +34,9 @@ class FeedbackApiMixin:
 
         上游语义（docs/FASTGPT_API.md「点赞与点踩」）：字段出现就设、
         没出现就删——点赞只带 userGoodFeedback，点踩只带
-        userBadFeedback，清掉两个都不带。dataId 是我们的轮次编号
+        userBadFeedback，清掉两个都不带。取值必须非空：上游给后台应用日志
+        统计好评差评数时按 JS 真假判断，空串算假，计数不涨（v4.17.4
+        updateUserFeedback.ts）。dataId 是我们的轮次编号
         （responseChatItemId 跟着回答进了上游历史）。响应壳 code==200
         才算成功，其余一律抛 FastGPTError。
         """
@@ -44,10 +46,10 @@ class FeedbackApiMixin:
             "dataId": data_id,
         }
         if feedback == "good":
-            payload["userGoodFeedback"] = ""
+            payload["userGoodFeedback"] = "yes"
         elif feedback == "bad":
-            payload["userBadFeedback"] = ""
-        # INFO 只记元数据；反馈载荷本身是空串，没有正文可漏。
+            payload["userBadFeedback"] = "yes"
+        # INFO 只记元数据；反馈载荷是固定的 "yes"，没有正文可漏。
         logger.info(
             "FastGPT 反馈 chat_id=%s data_id=%s feedback=%s",
             chat_id,
