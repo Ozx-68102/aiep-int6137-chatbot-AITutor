@@ -44,7 +44,7 @@
 
 轮次引擎（[src/hooks/use-turn-engine.ts](../src/hooks/use-turn-engine.ts)）用同一个函数 `retryTurn(sessionId, turnId, editedText?)` 处理重试和编辑重发：不传 `editedText` 为原文重试，传入则为先替换本地提问文本再重发。两者都调用 `POST /api/chat` 并携带 `retryOf: turnId`。
 
-- 后端 `_clear_failed_turn` 在删除上游可能残留的「只有提问、没有回答」的尾条记录时，会先从本地 `message` 表读出 `retryOf` 那一轮原先保存的提问文本去和上游比对，因此编辑重发把请求体换成新提问后仍能准确删掉上游旧提问（详见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROTOCOL.md)「重试与编辑重发」）。
+- 后端 `_clear_failed_turn` 按 `retryOf` 编号同时删掉本地 `message` 表和上游对应的旧轮提问与回答（上游同一轮的提问和回答共用本轮编号，因此编辑重发把请求体换成新提问也不影响按编号清理旧轮，详见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROTOCOL.md)「重试与编辑重发」）。
 - 引擎在改动界面消息列表前会先保存该轮提问和旧回答（含半截文字与 `failed` / `aborted` 状态）的快照。如果重发请求未能送达或被服务端在建流前拒绝（断网、超时、409 会话正忙等），引擎调用 `restoreTurn` 按快照把旧提问气泡、旧回答气泡以及下方的状态提示和重试按钮全部恢复原状；若是编辑重发失败，还会把用户刚才编辑过的新文字填回底部主输入框，避免白打一遍。若请求已被服务端接收并在流式传输中途断开，则不回滚本地旧轮，因为服务端已经删掉了旧轮并登记了新轮，此时交由断流恢复流程处理。
 
 ## 复制、点赞与点踩
