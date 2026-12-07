@@ -79,7 +79,7 @@ function nodeText(node: ReactNode): string {
 /**
  * 代码块：外面包一层相对定位的容器，右上角一个复制按钮；命中已注册语言
  * 且高亮 chunk 已加载时用 react-syntax-highlighter 渲染，否则原样 <pre>
- * （markdown.css 的深色底样式作为兜底）。流式期间未闭合的代码块也会早早
+ * （由 markdown.css 提供深色底样式）。流式期间未闭合的代码块也会早早
  * 出现复制按钮，不影响使用。
  */
 function CodeBlock({
