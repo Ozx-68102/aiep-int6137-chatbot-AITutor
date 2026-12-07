@@ -42,7 +42,7 @@
 - 不擅自加依赖、换包管理器、改目录结构，如有需要直接提出来，不要静默绕过这些问题。
 - 依赖优先于手写：成熟三方库能做的事，就点名那个库、让维护者装，不要因为自己装不了依赖就手写一份实现凑合。装不装由维护者定，该说的必须说。
 - 依赖目前只能由维护者装：agent 沙箱里 pnpm 会把 store 切到 `node_modules/.pnpm-store`，维护者终端里用的是 `~/Library/pnpm/store`，两边对不上，pnpm 会报 `ERR_PNPM_UNEXPECTED_STORE`。沙箱里装一次，维护者下一次 `pnpm add` 就会碰到这个错。store 目录固定下来之后这条可以放开，细节见 [docs/FINDINGS.md](docs/FINDINGS.md) 里 2026-10-31 那条。
-- 聊天页面在 `src/`，接口服务在 `server/`。浏览器只访问本仓库的接口，不直连 FastGPT。FastGPT 的工作流和知识库不在本仓库改，那边的事找 FastGPT 的维护者。我们对接的 FastGPT 是内部部署的 v4.14.5 基线，接口以官方源码为准，不要照文档站抄（见 [server/AGENTS.md](server/AGENTS.md) 的「FastGPT 的版本基线」）。
+- 聊天页面在 `src/`，接口服务在 `server/`。浏览器只访问本仓库的接口，不直连 FastGPT。FastGPT 的工作流和知识库不在本仓库改，那边的事找 FastGPT 的维护者。我们对接的 FastGPT 是同学搭建的私有化部署，v4.17.4 基线，接口以官方源码为准，不要照文档站抄（见 [server/AGENTS.md](server/AGENTS.md) 的「FastGPT 的版本基线」）。
 - 登录状态存在浏览器的 `login` cookie 里，请求都要带上它：普通请求走 `src/api/http.ts` 里的 `requestEmpty` / `requestJson`，流式回答在 `src/api/chat.ts`，两处都已经带上 `credentials: 'include'`。不要另写 fetch，也不要用绝对地址；服务端没有配 CORS，跨源请求会被浏览器拦下。
 - 用户名和语言另外记在 localStorage 的 `h2bot-profile` 里，自定义头像数据分键记在 `h2bot-avatar` 里（`src/session/profile-cache.ts`）：接口服务连不上的时候靠它们保留当前用户名、头像和界面语言，退出登录时要一并清掉，别当成冗余删了。
 - 密钥只放根目录 `.env`（已忽略）。不进前端代码、不加 `VITE_` 前缀。

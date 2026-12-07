@@ -44,25 +44,26 @@
 
 ## FastGPT 的版本基线
 
-FastGPT 是内部部署的，当前基线是 v4.14.5（内部可能改过，别当原版用）。
+FastGPT 是同学搭建的私有化部署，当前基线是 v4.17.4（2026-12-08 从学校 MaaS 平台的 v4.14.5 换过来，差异见 [docs/FASTGPT_API.md](../docs/FASTGPT_API.md)）。
 
 它的接口清单不要照文档站看：
 
-- 文档站 doc.fastgpt.io 的「对话接口」页对应更新的版本。从 4.15.0 起官方不再手工维护接口说明，改成放在部署地址的 `/apidoc/devapi` 和 `/apidoc/systemopenapi`；这两个地址是 4.15.0 才引入的，我们这个部署上都是 404（v4.14.5 的源码里没有 apidoc 相关页面）。
-- FastGPT 的接口说明分三层：代码里的 OpenAPI 定义（`packages/global/openapi/**`，每个路由带 summary 和 description）、文档站的手写页（`document/content/docs/**`），以及部署上的自动清单（4.15 以后才有）。文档没写而源码里有是常态，两边都不是全集。
-- 要确认某个接口存不存在、地址和参数是什么，直接看官方仓库 tag `v4.14.5` 的源码，再用一次实测确认。聊天相关的实现在 `projects/app/src/pages/api/`，OpenAPI 定义在 `packages/global/openapi/core/chat/`。
+- 文档站 doc.fastgpt.io 的「对话接口」页不一定对应我们的版本。从 4.15.0 起官方不再手工维护接口说明，改成放在部署根地址的 `/apidoc/devapi` 和 `/apidoc/systemopenapi`（不在 `/api` 下），我们这个部署上两个地址都能打开，可以拿来对照实际暴露的路由。
+- FastGPT 的接口说明分三层：代码里的 OpenAPI 定义（`packages/global/openapi/**`，每个路由带 summary 和 description）、文档站的手写页（`document/content/docs/**`），以及部署上的自动清单。文档没写而源码里有是常态，两边都不是全集。
+- 要确认某个接口存不存在、地址和参数是什么，直接看官方仓库 tag `v4.17.4` 的源码，再用一次实测确认。聊天相关的实现在 `projects/app/src/pages/api/`，OpenAPI 定义在 `packages/global/openapi/core/chat/`，一轮问答的落库和生成锁在 `packages/service/core/chat/`。
 
 看源码不用克隆整个仓库，取单个文件就行：
 
 ```bash
-curl -sL https://raw.githubusercontent.com/labring/FastGPT/v4.14.5/<路径>
+curl -sL https://raw.githubusercontent.com/labring/FastGPT/v4.17.4/<路径>
 ```
 
 ## 我们走的接口
 
-- 聊天走 `POST {访问地址}/v2/chat/completions`（v2 接口）。v1 和 v2 的请求与响应几乎一样，差别在工作流怎么判停：v2 看 Redis 里的停止标记，v1 只看客户端连接断没断。
-- 停止上游要另外调 `POST {访问地址}/v2/chat/stop`，请求体是 `{appId, chatId}`。光断连接在 v2 上停不住上游（实测不叫停的话，上游会把整篇答案写完）。这个接口自己最多等五秒，调用方发出请求后不用等它返回。
-- 依据和实测见 [docs/FASTGPT_API.md](../docs/FASTGPT_API.md) 的「停止机制」和「v1 与 v2 对话接口」。
+- 聊天走 `POST {访问地址}/v2/chat/completions`（v2 接口）。v1 和 v2 的请求与响应几乎一样，差别在工作流怎么判停：v2 看 Redis 里的停止标记，v1 只看客户端连接断没断。`stream: true` 时上游的业务错误是 HTTP 200 加一帧 `event: error`，不是非 200 状态码。
+- 停止上游要另外调 `POST {访问地址}/v2/chat/stop`，请求体是 `{appId, chatId}`。光断连接在 v2 上停不住上游（实测不叫停的话，上游会把整篇答案写完）。v4.17.4 的这个接口写完标记就返回，不等工作流收尾；每场会话又有生成锁，锁没放开就发下一轮会被上游以 `chatIsGenerating` 拒掉，所以叫停后要用 `POST {访问地址}/core/chat/history/getHistoryStatus` 等锁放开（`server/src/server/streaming/stopping.py`）。
+- 重发时删上游旧轮走 `DELETE {访问地址}/core/chat/record/delete`（参数放 JSON 请求体）。v4.14.5 的 `core/chat/item/delete` 已经不存在。
+- 依据和实测见 [docs/FASTGPT_API.md](../docs/FASTGPT_API.md)。
 
 ## 边界
 
