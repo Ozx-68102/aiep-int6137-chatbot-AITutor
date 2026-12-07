@@ -125,7 +125,11 @@ SSE 帧协议与后端轮次状态见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROT
 - 用户在任一标签页点击退出登录（`signOut`）成功后，写入 `h2bot-logout` 键（值为当前时间戳）；重新登录（`openAccount`）时清除该键。其他标签页收到 `h2bot-logout` 的非空写入后调用 `enterLoginGuarded`：将正在输入的字存入 `h2bot-unsent`，清空各自标签页的 `sessionStorage` 会话草稿，并退回登录屏（若该标签页原本已处于留在原页面的会话过期状态，则保持原样不动）。
 - 修改密码、控制台重置密码和令牌过期不写本地 `localStorage` 标记，统一由 `/api/events` 推送通道实时通知所有在线标签页进入留在原页面的过期状态，下一次接口请求的 401 作为后备通知。
 
-## 侧栏置顶乐观更新
+## 侧栏排序与置顶乐观更新
+
+侧栏会话列表（[pin-order.ts](../src/session/pin-order.ts) 的 `orderSessions`）分两组排列，顺序变化时由 [Sidebar.tsx](../src/components/sidebar/Sidebar.tsx) 播放 FLIP 重排动画：
+
+- 置顶会话固定排在列表顶部，组内按置顶时刻 `pinnedAt` 从早到晚排列；未置顶会话排在下方，按最近一条消息时间 `lastMessageAt`（尚无消息时回退到会话创建时间 `createdAt`）从新到旧排列。后端在返回 `SessionItem` 时直接按 `message` 表聚合 `MAX(message.created_at)` 填入 `last_message_at`，不单设冗余列；前端在已有会话发送新消息、重试或编辑重发时同步更新本地 `lastMessageAt`（若请求因 409 繁忙、401 或重发未生效而撤回，则恢复原时间戳）。
 
 侧栏会话的置顶与取消置顶（[use-session-actions.ts](../src/hooks/use-session-actions.ts) 的 `pinOpenSession`）采用乐观更新：
 

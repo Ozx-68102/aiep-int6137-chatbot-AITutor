@@ -117,11 +117,13 @@ export function useMessageSubmit(deps: MessageSubmitDeps) {
         locale,
         turnId,
       };
+      const now = new Date().toISOString();
       setComposingNew(false);
       setSessions((current) => [
         {
           ...created,
           title: created.title ?? title,
+          lastMessageAt: now,
           messages: [userMessage],
           messagesKnown: true,
         },
@@ -198,6 +200,8 @@ export function useMessageSubmit(deps: MessageSubmitDeps) {
     engineRef.current?.setPendingIds((current) => new Set(current).add(sessionId));
     setNotice(null);
     engineRef.current?.clearSessionWarning(sessionId);
+    const previousLastMessageAt = active.lastMessageAt;
+    const now = new Date().toISOString();
     clearUnsent();
     // 发送成功：清掉这场会话自己的草稿。
     clearDraft(sessionId);
@@ -205,6 +209,7 @@ export function useMessageSubmit(deps: MessageSubmitDeps) {
     updateSession(sessionId, (session) => ({
       ...session,
       title: session.title ?? title,
+      lastMessageAt: now,
       messages: [...session.messages, userMessage],
     }));
     markEntering(userMessage.id);
@@ -226,7 +231,7 @@ export function useMessageSubmit(deps: MessageSubmitDeps) {
         actions.titleSaves.current.set(sessionId, saving);
       }
     }
-    void engineRef.current?.sendQuestion(sessionId, question, turnId);
+    void engineRef.current?.sendQuestion(sessionId, question, turnId, {previousLastMessageAt});
   }
 
   return {sendingNew, handleDraft, showSession, showNewChat, submitMessage};

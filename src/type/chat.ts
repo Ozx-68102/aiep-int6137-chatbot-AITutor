@@ -19,6 +19,8 @@ export type Session = {
   title: string | null;
   pinned: boolean;
   pinnedAt: string | null;
+  createdAt: string;
+  lastMessageAt: string | null;
   messages: Message[];
   messagesKnown: boolean;
 };

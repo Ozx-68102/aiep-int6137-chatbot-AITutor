@@ -279,7 +279,7 @@ def _login_account(
     token = new_token(session, account)
     result = LoginResponse(
         locale=language.locale,
-        sessions=session_items(account),
+        sessions=session_items(session, account),
         # 账号行本来就查出来了，标记直接带上：前端靠它决定要不要先修改密码。
         must_change_password=account.must_change_password,
     )

@@ -7,6 +7,7 @@ export type SessionItem = {
   pinned: boolean;
   pinned_at: string | null;
   created_at: string;
+  last_message_at: string | null;
 };
 
 export type LoginResult = {
@@ -111,6 +112,8 @@ function sessionFromItem(item: SessionItem, messagesKnown: boolean): Session {
     title: item.title,
     pinned: item.pinned,
     pinnedAt: item.pinned_at,
+    createdAt: item.created_at,
+    lastMessageAt: item.last_message_at,
     messages: [],
     messagesKnown,
   };
@@ -136,6 +139,7 @@ function isSessionItem(value: unknown): value is SessionItem {
     (value.title === null || typeof value.title === 'string') &&
     typeof value.pinned === 'boolean' &&
     (value.pinned_at === null || typeof value.pinned_at === 'string') &&
-    typeof value.created_at === 'string'
+    typeof value.created_at === 'string' &&
+    (value.last_message_at === null || typeof value.last_message_at === 'string')
   );
 }

@@ -34,6 +34,7 @@ class SessionItem(BaseModel):
     pinned: bool
     pinned_at: datetime | None
     created_at: datetime
+    last_message_at: datetime | None
 
 
 class SessionCreate(BaseModel):

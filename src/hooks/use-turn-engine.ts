@@ -187,9 +187,10 @@ export function useTurnEngine(deps: TurnEngineDeps) {
     }));
   }
 
-  function removeTurn(sessionId: string, turnId: string) {
+  function removeTurn(sessionId: string, turnId: string, previousLastMessageAt?: string | null) {
     depsRef.current.updateSession(sessionId, (session) => ({
       ...session,
+      ...(previousLastMessageAt !== undefined ? {lastMessageAt: previousLastMessageAt} : {}),
       messages: removeTurnFromMessages(session.messages, turnId),
     }));
   }
@@ -227,37 +228,56 @@ export function useTurnEngine(deps: TurnEngineDeps) {
       depsRef.current.setNotice(textRef.current.actionFailed);
       return;
     }
-    const messages = depsRef.current.sessions.find((item) => item.id === sessionId)?.messages ?? [];
+    const target = depsRef.current.sessions.find((item) => item.id === sessionId);
+    const messages = target?.messages ?? [];
+    const previousLastMessageAt = target?.lastMessageAt ?? null;
     const indexStart = messages.findIndex((message) => message.turnId === turnId);
     const snapshot = messages.filter((message) => message.turnId === turnId);
-    if (editedText !== undefined) {
-      depsRef.current.updateSession(sessionId, (session) => ({
-        ...session,
-        messages: session.messages.map((message) =>
-          message.role === 'user' && message.turnId === turnId
-            ? {...message, text: editedText}
-            : message,
-        ),
-      }));
-    }
-    removeTurnAnswer(sessionId, turnId);
+    const now = new Date().toISOString();
+    depsRef.current.updateSession(sessionId, (session) => ({
+      ...session,
+      lastMessageAt: now,
+      messages: removeTurnAnswerFromMessages(
+        editedText === undefined
+          ? session.messages
+          : session.messages.map((message) =>
+              message.role === 'user' && message.turnId === turnId
+                ? {...message, text: editedText}
+                : message,
+            ),
+        turnId,
+      ),
+    }));
     const newTurnId = crypto.randomUUID();
     sendingRef.current.add(sessionId);
     setPendingIds((current) => new Set(current).add(sessionId));
     depsRef.current.setNotice(null);
     clearSessionWarning(sessionId);
-    await sendQuestion(sessionId, question, newTurnId, turnId, () => {
-      restoreTurn(sessionId, turnId, indexStart, snapshot);
+    await sendQuestion(sessionId, question, newTurnId, {
+      retryOf: turnId,
+      onRollback: () => {
+        restoreTurn(sessionId, turnId, indexStart, snapshot, previousLastMessageAt);
+      },
     });
   }
 
-  function restoreTurn(sessionId: string, turnId: string, indexStart: number, snapshot: Message[]) {
+  function restoreTurn(
+    sessionId: string,
+    turnId: string,
+    indexStart: number,
+    snapshot: Message[],
+    previousLastMessageAt: string | null,
+  ) {
     if (snapshot.length === 0) {
-      // 快照为空：连 updateSession 都不调，与拆分前一致。
+      depsRef.current.updateSession(sessionId, (session) => ({
+        ...session,
+        lastMessageAt: previousLastMessageAt,
+      }));
       return;
     }
     depsRef.current.updateSession(sessionId, (session) => ({
       ...session,
+      lastMessageAt: previousLastMessageAt,
       messages: restoreTurnInMessages(session.messages, turnId, indexStart, snapshot),
     }));
   }
@@ -320,9 +340,15 @@ export function useTurnEngine(deps: TurnEngineDeps) {
     sessionId: string,
     question: string,
     turnId: string,
-    retryOf?: string,
-    onRollback?: () => void,
+    options?: {
+      retryOf?: string | undefined;
+      onRollback?: (() => void) | undefined;
+      previousLastMessageAt?: string | null | undefined;
+    },
   ) {
+    const retryOf = options?.retryOf;
+    const onRollback = options?.onRollback;
+    const previousLastMessageAt = options?.previousLastMessageAt;
     // 出发时的登录世代编号：后面每次写状态之前都核对它，退出/重新登录后整段放弃。
     const generation = loginGeneration.current;
     const assistantId = crypto.randomUUID();
@@ -370,7 +396,7 @@ export function useTurnEngine(deps: TurnEngineDeps) {
       if (outcome === 'busy') {
         // 这场会话已经有一轮在写，这一次没发出去。把问题放回输入框，等答完再发。
         endPresent(assistantId);
-        removeTurn(sessionId, turnId);
+        removeTurn(sessionId, turnId, previousLastMessageAt);
         depsRef.current.setDraft(question);
         saveUnsent(question);
         setSessionWarning({sessionId, text: textRef.current.roundBusy});
@@ -430,7 +456,14 @@ export function useTurnEngine(deps: TurnEngineDeps) {
         // 发送时被强制下线：发送前草稿已经清了，这句提问存起来，
         // 登录后放回输入框。
         removeTurnAnswer(sessionId, turnId);
-        onRollback?.();
+        if (onRollback !== undefined) {
+          onRollback();
+        } else if (previousLastMessageAt !== undefined) {
+          depsRef.current.updateSession(sessionId, (session) => ({
+            ...session,
+            lastMessageAt: previousLastMessageAt,
+          }));
+        }
         saveUnsent(question);
         depsRef.current.onAuthError(error);
         return;

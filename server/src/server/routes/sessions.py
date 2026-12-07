@@ -6,12 +6,14 @@
 
 import asyncio
 import logging
+from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Cookie, HTTPException, Response, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from server import chat_log
 from server.db import Account, ChatMessage, ChatSession, db_session
@@ -68,7 +70,7 @@ def list_sessions(
     try:
         with db_session() as session:
             account = account_from_cookie(session, login_cookie)
-            return session_items(account)
+            return session_items(session, account)
     except SQLAlchemyError:
         # 数据库读不出来：如实报 503。忽略的话页面会以为这个账号
         # 一场会话都没有。
@@ -91,7 +93,7 @@ def create_session(
         session.add(created)
         session.flush()
         session.refresh(created)
-        return session_item(created)
+        return session_item(created, last_message_at=None)
 
 
 @router.patch("/api/sessions/{session_id}")
@@ -104,7 +106,10 @@ def rename_session(
         account = account_from_cookie(session, login_cookie)
         chat_session = require_session(session, account, session_id)
         chat_session.title = body.title
-        return session_item(chat_session)
+        return session_item(
+            chat_session,
+            last_message_at=_last_message_at(session, chat_session.id),
+        )
 
 
 @router.patch("/api/sessions/{session_id}/pin")
@@ -118,7 +123,10 @@ def pin_session(
         chat_session = require_session(session, account, session_id)
         chat_session.pinned = body.pinned
         chat_session.pinned_at = body.pinned_at
-        return session_item(chat_session)
+        return session_item(
+            chat_session,
+            last_message_at=_last_message_at(session, chat_session.id),
+        )
 
 
 @router.delete("/api/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -339,15 +347,38 @@ def _delete_session_row(
         return "deleted"
 
 
-def session_items(account: Account) -> list[SessionItem]:
-    return [session_item(item) for item in account.sessions]
+def _last_message_at(session: Session, session_id: UUID) -> datetime | None:
+    return session.scalar(
+        select(func.max(ChatMessage.created_at)).where(
+            ChatMessage.session_id == session_id
+        )
+    )
 
 
-def session_item(item: ChatSession) -> SessionItem:
+def session_items(session: Session, account: Account) -> list[SessionItem]:
+    rows = session.execute(
+        select(ChatSession, func.max(ChatMessage.created_at))
+        .outerjoin(ChatMessage, ChatMessage.session_id == ChatSession.id)
+        .where(ChatSession.account_id == account.id)
+        .group_by(ChatSession.id)
+        .order_by(ChatSession.created_at)
+    ).all()
+    return [
+        session_item(item, last_message_at=last_message_at)
+        for item, last_message_at in rows
+    ]
+
+
+def session_item(
+    item: ChatSession,
+    *,
+    last_message_at: datetime | None,
+) -> SessionItem:
     return SessionItem(
         id=item.id,
         title=item.title,
         pinned=item.pinned,
         pinned_at=item.pinned_at,
         created_at=item.created_at,
+        last_message_at=last_message_at,
     )
