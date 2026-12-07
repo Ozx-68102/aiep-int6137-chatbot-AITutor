@@ -146,6 +146,8 @@ class ChatMessage(Base):
     text: Mapped[str] = mapped_column(Text)
     # 这一轮的状态：streaming（还在写）、completed、failed、aborted。
     status: Mapped[str] = mapped_column(String(16))
+    # 这一轮回答的点赞/点踩：good、bad 或空（未评价、已取消、提问行）。
+    feedback: Mapped[str | None] = mapped_column(String(8))
     # 会话里的先后顺序。同一轮的提问和回答各占一个号。
     seq: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(

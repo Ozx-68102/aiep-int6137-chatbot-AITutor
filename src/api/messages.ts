@@ -1,5 +1,5 @@
 import {isRecord, requestJson, UnexpectedResponseError} from './http.ts';
-import type {Message} from '../type/chat.ts';
+import type {FeedbackValue, Message} from '../type/chat.ts';
 
 export type HistoryMessage = {
   id: string;
@@ -9,6 +9,7 @@ export type HistoryMessage = {
   waiting: boolean;
   failed?: boolean;
   aborted?: boolean;
+  feedback?: FeedbackValue;
 };
 
 /** 一场会话的完整线程。服务器已经把正在写的那一轮接在历史后面了。 */
@@ -25,6 +26,7 @@ export async function readMessages(sessionId: string): Promise<Message[]> {
     waiting: message.waiting,
     failed: message.failed === true,
     aborted: message.aborted === true,
+    feedback: message.feedback ?? null,
   }));
 }
 
@@ -41,6 +43,10 @@ function isHistoryMessage(value: unknown): value is HistoryMessage {
     (value.turn_id === null || typeof value.turn_id === 'string') &&
     typeof value.waiting === 'boolean' &&
     (value.failed === undefined || typeof value.failed === 'boolean') &&
-    (value.aborted === undefined || typeof value.aborted === 'boolean')
+    (value.aborted === undefined || typeof value.aborted === 'boolean') &&
+    (value.feedback === undefined ||
+      value.feedback === null ||
+      value.feedback === 'good' ||
+      value.feedback === 'bad')
   );
 }

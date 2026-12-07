@@ -64,7 +64,7 @@ export function ChatMain({
   onStop: () => void;
   onRetry: (turnId: string) => void;
   onEditResend: (turnId: string, text: string) => void;
-  onFeedback: (turnId: string, feedback: FeedbackValue) => Promise<boolean>;
+  onFeedback: (turnId: string, feedback: FeedbackValue) => Promise<void>;
 }) {
   const text = translations[locale];
   // 滚动跟随：距底 48px 以内算贴底。贴底时内容变化自动滚到底；用户往上滚

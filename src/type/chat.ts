@@ -1,5 +1,8 @@
 import type {Locale} from './locale.ts';
 
+/** 一轮的好坏反馈：good=点赞，bad=点踩，null=未评价或取消之前的反馈。 */
+export type FeedbackValue = 'good' | 'bad' | null;
+
 export type Message = {
   id: string;
   role: 'user' | 'assistant';
@@ -12,6 +15,8 @@ export type Message = {
   aborted?: boolean;
   /** 这一轮的编号。同一轮的提问和回答共用一个。 */
   turnId?: string | undefined;
+  /** 这一轮回答的点赞/点踩。 */
+  feedback?: FeedbackValue | undefined;
 };
 
 export type Session = {

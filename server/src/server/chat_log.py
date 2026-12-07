@@ -29,6 +29,7 @@ logger = logging.getLogger("server.chat_log")
 
 ROLE_USER = "user"
 ROLE_ASSISTANT = "assistant"
+type FeedbackValue = Literal["good", "bad"]
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,7 @@ class StoredMessage:
     status: str
     # 会话里的先后序号：排查工具（server.turn_dump）对齐行用。
     seq: int
+    feedback: FeedbackValue | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +129,27 @@ def delete_round(session_id: UUID, turn_id: UUID) -> None:
     _write("delete_round", session_id, action)
 
 
+def set_feedback(
+    session_id: UUID,
+    turn_id: UUID,
+    feedback: FeedbackValue | None,
+) -> None:
+    """记下或清掉这一轮回答的点赞/点踩。"""
+
+    def action(session: Session) -> None:
+        session.execute(
+            update(ChatMessage)
+            .where(
+                ChatMessage.session_id == session_id,
+                ChatMessage.turn_id == turn_id,
+                ChatMessage.role == ROLE_ASSISTANT,
+            )
+            .values(feedback=feedback)
+        )
+
+    _write("set_feedback", session_id, action)
+
+
 def delete_session_messages(session_id: UUID) -> None:
     """删掉一场会话的全部记录。删会话的时候用。"""
 
@@ -185,6 +208,7 @@ def read_messages(session_id: UUID) -> list[StoredMessage]:
                 text=row.text,
                 status=row.status,
                 seq=row.seq,
+                feedback=_feedback_of(row.feedback),
             )
             for row in rows
         ]
@@ -297,6 +321,14 @@ def _turn_id_of(record_id: str) -> UUID:
         return UUID(record_id)
     except ValueError:
         return uuid4()
+
+
+def _feedback_of(value: str | None) -> FeedbackValue | None:
+    if value == "good":
+        return "good"
+    if value == "bad":
+        return "bad"
+    return None
 
 
 def _write(

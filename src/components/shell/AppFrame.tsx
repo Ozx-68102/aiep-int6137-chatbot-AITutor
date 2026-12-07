@@ -1,7 +1,7 @@
 import type {Dispatch, SetStateAction, SubmitEvent} from 'react';
 import type {NavigateFunction} from 'react-router';
 import {connectionFailure, explain, type LoginOutcome} from '../../api/failure.ts';
-import {sendFeedback} from '../../api/feedback.ts';
+import {type FeedbackValue, sendFeedback} from '../../api/feedback.ts';
 import {ApiError} from '../../api/http.ts';
 import {defaultAvatarUrl} from '../../api/profile.ts';
 import type {SessionInvalid} from '../../hooks/use-auth-flow.ts';
@@ -63,6 +63,7 @@ type AppFrameProps = {
   openSidebar: () => void;
   openSession: (id: string) => void;
   showToast: (message: string) => void;
+  updateSession: (sessionId: string, change: (session: Session) => Session) => void;
   handleDraft: (value: string) => void;
   submitMessage: (event: SubmitEvent<HTMLFormElement>) => void;
   submitLogin: (
@@ -125,6 +126,7 @@ export function AppFrame({
   openSidebar,
   openSession,
   showToast,
+  updateSession,
   handleDraft,
   submitMessage,
   submitLogin,
@@ -214,26 +216,40 @@ export function AppFrame({
         }}
         onFeedback={async (turnId, feedback) => {
           if (!active) {
-            return false;
+            return;
           }
+          const sessionId = active.id;
+          const previous =
+            active.messages.find((item) => item.role === 'assistant' && item.turnId === turnId)
+              ?.feedback ?? null;
+          const applyFeedback = (value: FeedbackValue) => {
+            updateSession(sessionId, (session) => ({
+              ...session,
+              messages: session.messages.map((item) =>
+                item.role === 'assistant' && item.turnId === turnId
+                  ? {...item, feedback: value}
+                  : item,
+              ),
+            }));
+          };
+          applyFeedback(feedback);
           try {
-            await sendFeedback(active.id, turnId, feedback);
-            return true;
+            await sendFeedback(sessionId, turnId, feedback);
           } catch (error) {
+            applyFeedback(previous);
             if (error instanceof ApiError && error.status === 401) {
               // 点赞途中被强制下线：跟其他动作一样走统一的 401 入口。
               handleAuthError(error);
-              return false;
+              return;
             }
             if (connectionFailure(error)) {
               service.showConnectionWarning();
-              return false;
+              return;
             }
             // 后端拒绝（404 轮次不存在、502 上游没收到）或别的错：进输入区
             // 上方的警示横幅；简中显示后端 detail 原文，英文/繁中优先按状态码
-            // 映射；按钮状态由 MessageActions 回退。
+            // 映射；上面已把消息上的反馈状态回退。
             setNotice(explain(error, locale, text.actionFailed));
-            return false;
           }
         }}
       />

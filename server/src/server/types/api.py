@@ -161,6 +161,8 @@ class HistoryMessageResponse(BaseModel):
     failed: bool = False
     # 这一轮被用户按了停止。页面靠它标出「已停止」。
     aborted: bool = False
+    # 这一轮回答的点赞/点踩：good、bad 或 null（未评价、提问行）。
+    feedback: Literal["good", "bad"] | None = None
 
 
 class HistoryResponse(BaseModel):

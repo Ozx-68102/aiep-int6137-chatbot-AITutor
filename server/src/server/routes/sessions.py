@@ -292,11 +292,11 @@ async def update_feedback(
     body: FeedbackUpdate,
     login_cookie: Annotated[str | None, Cookie(alias=COOKIE_NAME)] = None,
 ) -> Response:
-    """把一轮的点赞/点踩送到上游（docs/MESSAGE_ACTIONS.md 第四期）。
+    """把一轮的点赞/点踩送到上游并同步记进本地 message 表（docs/MESSAGE_ACTIONS.md）。
 
-    反馈不存在我们数据库里：上游按 dataId（就是我们的轮次编号）记在那条
-    回答上。没有轮次编号、或者这场会话的表里没有这一轮，都是 404——
-    映射不到上游的 dataId，发过去也不会生效。上游没收到是 502。
+    上游按 dataId（就是我们的轮次编号）记在那条回答上；上游收到后再写本地表，
+    确保上游失败（502）时本地不留不一致的状态。没有轮次编号、或者这场会话的
+    表里没有这一轮，都是 404——映射不到上游的 dataId，发过去也不会生效。
     """
     await asyncio.to_thread(authorize_session, session_id, login_cookie)
     # 配置检查放在鉴权之后（同 /api/chat 的理由）。
@@ -313,6 +313,9 @@ async def update_feedback(
             status.HTTP_502_BAD_GATEWAY,
             _FEEDBACK_UPSTREAM_ERROR,
         ) from None
+    await asyncio.to_thread(
+        chat_log.set_feedback, session_id, body.turn_id, body.feedback
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

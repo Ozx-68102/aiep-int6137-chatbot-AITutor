@@ -80,7 +80,7 @@ v4.17.4 把一轮问答的落库提前到了工作流开跑之前（源码 `pack
 - 从数据库预取 `max(10, 节点 history 值) × 2` 条，送进模型时保留 System 消息、其余只截取最后 `history × 2` 条（默认 12 条，即 6 轮）。
 - v4.17.4 新增的 `agent`、`toolCall` 类节点改为从最近的上下文压缩点起读取历史，当前工作流没用到。
 
-`core/chat/record/getPaginationRecords`（请求体 `{appId, chatId, offset, pageSize}`，单页上限 500）在 v4.17.4 上路径和返回字段都没变：`total`、`list[].obj`（`Human` / `AI`）、`list[].dataId`、`list[].value[].text.content`。该接口分页返回整场会话的全部历史记录，不受模型上下文 6 轮窗口的截断限制；被叫停或出错时只留下的空回答（`value` 为空数组）本仓库解析时跳过。
+`core/chat/record/getPaginationRecords`（请求体 `{appId, chatId, offset, pageSize}`，单页上限 500）在 v4.17.4 上路径和返回字段都没变：`total`、`list[].obj`（`Human` / `AI`）、`list[].dataId`、`list[].value[].text.content`，以及好评与差评字段 `userGoodFeedback`、`userBadFeedback`。该接口分页返回整场会话的全部历史记录，不受模型上下文 6 轮窗口的截断限制；被叫停或出错时只留下的空回答（`value` 为空数组）本仓库解析时跳过。
 
 项目定下的分工（2026-11-01）：模型上下文交由 FastGPT 按 `chatId` 拼接；用户界面看到的历史由本仓库的 `message` 表自行保存并提供（见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROTOCOL.md)「这一轮的历史从哪儿来」）。换上游后，切换前建的会话在新实例上没有历史，继续发问时上游从这一句开始重新积累上下文，不报错。
 
@@ -99,6 +99,7 @@ v4.17.4 把一轮问答的落库提前到了工作流开跑之前（源码 `pack
 - 鉴权支持 API key。请求体为 `{appId, chatId, dataId, userGoodFeedback?, userBadFeedback?}`，`dataId` 是本仓库传给上游的轮次编号。传入的字段 `$set`，没传的字段 `$unset`：点赞只传 `userGoodFeedback`（同时清掉点踩），点踩只传 `userBadFeedback`，取消两个都不传。响应 `{code: 200, ..., data: null}`。
 - 取值必须非空。上游给后台「应用日志」统计好评差评数时按 JS 真假判断（`if (userGoodFeedback && !chatItem.userGoodFeedback)`），空串算假，计数永远不涨。本仓库传 `"yes"`。
 - v4.14.5 时刚收到 `[DONE]` 就调会收到 500（回答记录晚几秒才落库）。v4.17.4 在发 `[DONE]` 前就写完了记录，2026-12-08 实测收到 `[DONE]` 后立刻依次点赞、点踩、取消，三次都返回 200。
+- 上游另提供 `POST {访问地址}/core/chat/feedback/getFeedbackRecordIds`（支持 API key 鉴权，请求体 `{appId, chatId, feedbackType: "good" | "bad" | "has_feedback", unreadOnly?}`），按时间顺序返回 `{total, dataIds}`；`getPaginationRecords` 的记录项里也带有 `userGoodFeedback` 和 `userBadFeedback`。本仓库为保持日常打开会话只查本地 PostgreSQL、不请求上游的分工，在 `updateUserFeedback` 成功后同步写入本地 `message.feedback` 列，读历史时直接从本地表带回。
 
 ## 流式行为
 

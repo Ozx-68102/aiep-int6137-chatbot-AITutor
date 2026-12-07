@@ -1,7 +1,7 @@
+import type {FeedbackValue} from '../type/chat.ts';
 import {requestEmpty} from './http.ts';
 
-/** 一轮的好坏反馈：good=点赞，bad=点踩，null=取消之前的反馈。 */
-export type FeedbackValue = 'good' | 'bad' | null;
+export type {FeedbackValue};
 
 /**
  * 把这一轮的点赞/点踩送给后端代理（POST /api/sessions/:id/feedback），

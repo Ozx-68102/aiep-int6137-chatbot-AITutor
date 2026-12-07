@@ -129,6 +129,9 @@ def merge_current_turn(
                 waiting=item.status == STREAMING and not stuck and row,
                 failed=(item.status == FAILED or stuck) and row,
                 aborted=item.status == ABORTED and row,
+                feedback=(
+                    item.feedback if item.role == chat_log.ROLE_ASSISTANT else None
+                ),
             )
         )
     if partial.turn_id is None:

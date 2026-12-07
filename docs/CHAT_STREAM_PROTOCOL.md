@@ -115,7 +115,7 @@
 
 ## 这一轮的历史从哪儿来
 
-所有对话消息都持久化在本仓库 PostgreSQL 的 `message` 表（ORM 模型 `ChatMessage`，定义在 [server/src/server/db/models.py](../server/src/server/db/models.py)），每条提问和回答各占一行，记录角色、文本、`turn_id`、状态和递增序号 `seq`。
+所有对话消息都持久化在本仓库 PostgreSQL 的 `message` 表（ORM 模型 `ChatMessage`，定义在 [server/src/server/db/models.py](../server/src/server/db/models.py)），每条提问和回答各占一行，记录角色、文本、`turn_id`、状态、回答评价 `feedback` 和递增序号 `seq`。
 
 - 模型推理时的上下文仍由 FastGPT 按 `chatId` 自行截取最近 6 轮；前端页面渲染的消息列表直接查本地 `message` 表（本机 PostgreSQL 单次查询实测中位耗时 0.30 毫秒）。即使上游历史被清空或上游暂时故障，用户仍能查看以往对话。若本地数据库自身不可用，接口直接返回 503，不把数据库故障伪装成空会话。
 - 数据库写入不放在流式转发循环内：一轮开始时在一个事务里插入提问和空回答两行（`begin_round`，初始状态 `streaming`）；流式期间只写 Redis；一轮结束时由独立后台任务 `settle_round` 在一个事务里把最终文本和结局状态写回这两行（`finish_round`），不受流任务取消的影响。

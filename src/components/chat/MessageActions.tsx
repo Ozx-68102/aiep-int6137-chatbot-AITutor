@@ -23,9 +23,8 @@ import {copyableText} from './message-body.ts';
  * hover 区：编辑（只给最后一轮用户提问，第三期）、复制、点赞点踩（第四期，
  * docs/MESSAGE_ACTIONS.md 内容矩阵）。流式输出中的等待气泡（三个点）不加脚注。
  *
- * 点赞点踩的状态是会话内组件级状态，不跨刷新持久：设计文档没要求持久化，
- * 上游也没有「读回我这一轮反馈」的接口给我们，刷新后按钮回到未选的样子
- * （上游那边仍然记着）。
+ * 点赞点踩状态随消息对象从后端 message 表读回并保存在会话消息列表中，切换会话与
+ * 刷新页面都不会丢失；已有赞或踩的回答保持脚注操作行可见，不随鼠标移开而隐形。
  */
 export function MessageActions({
   message,
@@ -71,13 +70,13 @@ export function MessageActions({
   likeLabel?: string;
   /** 「点踩」的文字（i18n dislike）。 */
   dislikeLabel?: string;
-  /** 发送一次点赞/点踩，返回是否成功。失败时本组件把按钮状态回退。 */
-  onFeedback?: (turnId: string, feedback: FeedbackValue) => Promise<boolean>;
+  /** 发送一次点赞/点踩；即时更新与失败回退由上层会话状态处理。 */
+  onFeedback?: (turnId: string, feedback: FeedbackValue) => Promise<void>;
 }) {
   const failed = message.failed === true;
   const stopped = message.aborted === true;
+  const feedback: FeedbackValue = message.feedback ?? null;
   const [copied, setCopied] = useState(false);
-  const [feedback, setFeedback] = useState<FeedbackValue>(null);
   const copyTimer = useRef<number | null>(null);
   // 一次只允许一个进行中的反馈请求：请求期间再点忽略，避免回退互相覆盖。
   const votingRef = useRef(false);
@@ -142,22 +141,17 @@ export function MessageActions({
     if (onFeedback === undefined || message.turnId === undefined || votingRef.current) {
       return;
     }
-    const previous = feedback;
     // 当前激活的再点一次发送 null：取消这条反馈（上游语义「不传就删」）。
     const request: FeedbackValue = feedback === next ? null : next;
     votingRef.current = true;
-    setFeedback(request);
     try {
-      const sent = await onFeedback(message.turnId, request);
-      if (!sent) {
-        // 请求失败（actionFailed 的提示由调用方进横幅）：状态回退。
-        setFeedback(previous);
-      }
+      await onFeedback(message.turnId, request);
     } finally {
       votingRef.current = false;
     }
   }
   const showHoverRow = (canEdit && onEdit !== undefined) || canCopy || showFeedback;
+  const hasFeedback = showFeedback && feedback !== null;
   return (
     <div className="chat-footer mt-2 flex min-h-8 flex-col gap-1" onAnimationEnd={onAnimationEnd}>
       {failed || stopped ? (
@@ -192,9 +186,15 @@ export function MessageActions({
           </button>
         </div>
       ) : null}
-      {/* hover 区：触发区 = 气泡 + 脚注（调用方的 .group），按钮淡入。 */}
+      {/* hover 区：触发区 = 气泡 + 脚注（调用方的 .group），按钮淡入；已评价的回答常驻显示。 */}
       {showHoverRow ? (
-        <div className="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+        <div
+          className={
+            hasFeedback
+              ? 'flex items-center gap-1 transition-opacity duration-150'
+              : 'flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100'
+          }
+        >
           {canEdit && onEdit !== undefined ? (
             <div className="tooltip tooltip-bottom" data-tip={editLabel}>
               <button
@@ -230,35 +230,35 @@ export function MessageActions({
               <div className="tooltip tooltip-bottom" data-tip={likeLabel}>
                 <button
                   type="button"
-                  className={
-                    feedback === 'good'
-                      ? 'btn btn-ghost btn-square btn-xs btn-active'
-                      : 'btn btn-ghost btn-square btn-xs'
-                  }
+                  className="btn btn-ghost btn-square btn-xs"
                   aria-label={likeLabel}
                   aria-pressed={feedback === 'good'}
                   onClick={() => {
                     void vote('good');
                   }}
                 >
-                  <ThumbsUp className="size-3.5" aria-hidden="true" />
+                  <ThumbsUp
+                    className={
+                      feedback === 'good' ? 'size-3.5 fill-current text-primary' : 'size-3.5'
+                    }
+                    aria-hidden="true"
+                  />
                 </button>
               </div>
               <div className="tooltip tooltip-bottom" data-tip={dislikeLabel}>
                 <button
                   type="button"
-                  className={
-                    feedback === 'bad'
-                      ? 'btn btn-ghost btn-square btn-xs btn-active'
-                      : 'btn btn-ghost btn-square btn-xs'
-                  }
+                  className="btn btn-ghost btn-square btn-xs"
                   aria-label={dislikeLabel}
                   aria-pressed={feedback === 'bad'}
                   onClick={() => {
                     void vote('bad');
                   }}
                 >
-                  <ThumbsDown className="size-3.5" aria-hidden="true" />
+                  <ThumbsDown
+                    className={feedback === 'bad' ? 'size-3.5 fill-current text-error' : 'size-3.5'}
+                    aria-hidden="true"
+                  />
                 </button>
               </div>
             </>

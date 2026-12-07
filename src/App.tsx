@@ -509,6 +509,7 @@ function ChatApp() {
       openSidebar={openSidebar}
       openSession={openSession}
       showToast={showToast}
+      updateSession={updateSession}
       handleDraft={handleDraft}
       submitMessage={submitMessage}
       submitLogin={submitLogin}
