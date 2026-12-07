@@ -1,15 +1,15 @@
 # 登录态、令牌与限流
 
-本文件说明登录 cookie 的有效期与续期机制、`login_token` 表的查询与定时清扫、带 `reason` 的 401 响应、密码尝试限流、首次登录强制改密标记、`/api/events` 登录态推送通道以及 Cloudflare Turnstile 人机验证。
+登录态与访问保护涵盖登录 cookie 的有效期与续期、`login_token` 表的查询与定时清扫、带 `reason` 的 401 响应、密码尝试限流、首次登录强制改密标记、`/api/events` 登录态推送通道以及 Cloudflare Turnstile 人机验证。
 
-相关文档分工：账号功能与密码规则总览见 [ACCOUNT_MANAGEMENT.md](ACCOUNT_MANAGEMENT.md)；会话过期和强制改密在前端页面的交互细节见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)。后端实现分布在 `server/src/server/routes/auth.py`、`server/src/server/routes/events.py`、`server/src/server/security/`、`server/src/server/middleware.py`、`server/src/server/ratelimit.py` 和 `server/src/server/turnstile.py`。
+账号功能与密码规则总览见 [ACCOUNT_MANAGEMENT.md](ACCOUNT_MANAGEMENT.md)；会话过期和强制改密在前端页面的交互细节见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)。后端实现分布在 `server/src/server/routes/auth.py`、`server/src/server/routes/events.py`、`server/src/server/security/`、`server/src/server/middleware.py`、`server/src/server/ratelimit.py` 和 `server/src/server/turnstile.py`。
 
 ## cookie 生命周期
 
 - 学生聊天页的登录凭据保存在名为 `login` 的 cookie 中：cookie 存放随机令牌原文，PostgreSQL 的 `login_token` 表只存令牌的哈希值（`token_hash`，建有唯一索引）。cookie 属性设为 `httponly` 和 `samesite=lax`。
-- 7 天滑动有效期：除健康检查 `/api/status` 外，每个携带有效 cookie 的请求都会把令牌过期时间顺延到 7 天后（`COOKIE_MAX_AGE`，见 [server/src/server/security/cookies.py](../server/src/server/security/cookies.py)），并在响应头里重新下发一次 cookie。
-- 不设绝对会话时长上限：维护者决定不引入「30 天强制重登」上限，用户只要在 7 天内持续使用、未退出登录且未修改密码，登录态即可一直延续。公网部署必须配合 HTTPS 与 `Secure` cookie；一旦怀疑凭据泄露，通过修改密码或控制台重置密码即可立即清空该账号名下的全部令牌（见下文「吊销路径」）。
-- 上线 HTTPS 时的待配项：本地开发走 HTTP，因此当前 cookie 尚未开启 `Secure` 标志，名称也未加 `__Host-` 前缀；正式接入 TLS 部署时需增加配置开关一并启用。
+- 除健康检查 `/api/status` 外，每个携带有效 `login` cookie 的请求都会把令牌过期时间顺延到 7 天后（`COOKIE_MAX_AGE`，见 [server/src/server/security/cookies.py](../server/src/server/security/cookies.py)），并在响应头里重新设置一次 cookie。
+- 维护者决定不设「30 天强制重新登录」这类绝对会话时长上限：用户只要在 7 天有效期内持续使用、未退出登录且未修改密码，登录态即可一直延续。公网部署必须配合 HTTPS 与 `Secure` cookie；一旦怀疑凭据泄露，通过修改密码或控制台重置密码即可立即清空该账号名下的全部令牌（见下文「吊销路径」）。
+- 本地开发走 HTTP，因此当前 cookie 尚未开启 `Secure` 标志，名称也未加 `__Host-` 前缀；正式接入 TLS 部署时需增加配置开关一并启用。
 - 管理员控制台使用独立的 `admin_login` cookie，与聊天页的 `login` 互不通用。角色校验放在 `server/src/server/security/accounts.py` 的 `account_from_cookie` 和 `admin_from_cookie` 中：聊天侧接口只接受 `chat` 角色，`/api/admin/*` 接口只接受 `admin` 角色。
 
 ## 令牌表与定时清扫
@@ -17,47 +17,49 @@
 `login_token` 表（[server/src/server/db/models.py](../server/src/server/db/models.py) 的 `LoginToken`）包含 `account_id`、`token_hash`（唯一）、`created_at` 和 `expires_at` 四列。
 
 - `expires_at` 建有索引 `ix_login_token_expires_at`，供定时删除过期行（`DELETE ... WHERE expires_at <= now()`）和每次请求续期（`WHERE expires_at > now()`）使用。该索引同时声明在 SQLAlchemy 模型元数据（供新库 `create_all` 创建）和 Alembic 迁移 `0001`（使用幂等的 `CREATE INDEX IF NOT EXISTS`）中。
-- 过期令牌清扫不在用户请求里顺带执行，而是由 `lifespan.py` 里的后台循环 `sweep_expired_tokens_loop` 独立负责：服务启动时立即执行一次，之后每 600 秒执行一次。清扫出错只记警告日志，不退出循环，待数据库恢复后下一轮继续。清扫 SQL 带有 `RETURNING account_id`，对刚被清理掉过期令牌的账号，会顺带通过 `/api/events` 发出一条 `reason: "expired"` 的失效推送。
+- 过期令牌清扫不在用户请求里顺带执行，由 `lifespan.py` 里的后台循环 `sweep_expired_tokens_loop` 独立负责：服务启动时立即执行一次，之后每 600 秒执行一次。清扫出错只记警告日志，不退出循环，待数据库恢复后下一轮继续。清扫 SQL 带有 `RETURNING account_id`，对刚被清理掉过期令牌的账号，会顺带通过 `/api/events` 发出一条 `reason: "expired"` 的失效推送。
 - 表结构变更统一走 Alembic（`server/alembic.ini` 与 `server/migrations/`），`migrations/env.py` 直接调用应用的 `get_engine()` 读取数据库连接，不重复配置密钥。迁移规矩见 [server/AGENTS.md](../server/AGENTS.md)「迁移」一节。
 
 ## 每请求的成本
 
 携带 `login` cookie 的请求（`/api/status` 除外）先经过中间件 `RefreshLoginCookie`（[server/src/server/middleware.py](../server/src/server/middleware.py)）：
 
-1. 校验与续期合并为一条 SQL（[server/src/server/security/tokens.py](../server/src/server/security/tokens.py) 的 `renew_login_token`）：执行 `UPDATE login_token SET expires_at = 新期限 WHERE token_hash = ... AND expires_at > now() AND account_id = account.id RETURNING account_id, must_change_password`（在 PostgreSQL 中编译为 `UPDATE ... FROM account`），单次数据库往返同时完成有效性判断、过期时间顺延和读取该账号的 `must_change_password` 标记，并设 `synchronize_session=False` 省去额外的查询。令牌不存在或已过期时返回 `None`，由后续端点决定是否返回 401。
-2. 线程池隔离同步查询：中间件是异步函数，而 `psycopg` 走同步连接，因此 `renew_login_token` 通过 `asyncio.to_thread` 放到工作线程中执行，不阻塞主事件循环。
-3. 单次请求内共享校验结果：中间件在每个请求入口先清空再写入 `contextvars` 变量 `REQUEST_ACCOUNT`（保存 `(cookie原文, 账号id, must_change_password)` 三元组，见 [server/src/server/security/context.py](../server/src/server/security/context.py)）。后续路由里的 `account_from_cookie`（[server/src/server/security/accounts.py](../server/src/server/security/accounts.py)）优先读取这份上下文，命中后只需按主键 `session.get(Account, account_id)` 取一次账号对象，不再重复查 `login_token` 表。`asyncio.to_thread` 和同步路由线程池都会自动传递 `contextvars`。
-4. 头像字节列按需加载：`Account.avatar`（数十 KB 的 `bytea`）在 ORM 模型上配置为 `deferred` 延迟加载，常规鉴权和账号列表查询不会把图片字节读进内存，只有 `GET /api/avatar` 才会触发读取。
+1. [server/src/server/security/tokens.py](../server/src/server/security/tokens.py) 的 `renew_login_token` 将校验与续期合并为一条 SQL：`UPDATE login_token SET expires_at = 新期限 WHERE token_hash = ... AND expires_at > now() AND account_id = account.id RETURNING account_id, must_change_password`（在 PostgreSQL 中编译为 `UPDATE ... FROM account`），单次数据库往返同时完成有效性判断、过期时间顺延和读取该账号的 `must_change_password` 标记，并设 `synchronize_session=False` 省去额外的查询。令牌不存在或已过期时返回 `None`，由后续端点决定是否返回 401。
+2. 中间件是异步函数，而 `psycopg` 走同步连接，因此 `renew_login_token` 通过 `asyncio.to_thread` 放到工作线程中执行，不阻塞主事件循环。
+3. 中间件在每个请求入口先清空再写入 `contextvars` 变量 `REQUEST_ACCOUNT`（保存 `(cookie原文, 账号id, must_change_password)` 三元组，见 [server/src/server/security/context.py](../server/src/server/security/context.py)）。后续聊天侧路由里的 `account_from_cookie`（[server/src/server/security/accounts.py](../server/src/server/security/accounts.py)）优先读取这份上下文，命中后只需按主键 `session.get(Account, account_id)` 取一次账号对象，不再重复查 `login_token` 表；控制台的 `admin_login` cookie 不经过该中间件缓存，由 `admin_from_cookie` 在端点内直接调用 `renew_login_token` 校验并续期。`asyncio.to_thread` 和同步路由线程池都会自动传递 `contextvars`。
+4. `Account.avatar`（数十 KB 的 `bytea`）在 ORM 模型上配置为 `deferred` 延迟加载，常规鉴权和账号列表查询不会把图片字节读进内存，只有 `GET /api/avatar` 才会触发按主键读取头像列。
+
+2026-11-02 改造前在本机 PostgreSQL 实测过基线开销：每次请求查令牌加续期中位耗时 0.53 毫秒，附带全表清扫过期令牌中位耗时 0.31 毫秒。合并语句、移出定时清扫并放入线程池，是为了避免将来令牌表行数增长后查询线性变慢或阻塞事件循环。
 
 ## 401 带原因
 
-请求带了 `login` 或 `admin_login` cookie，但对应令牌不存在、已过期或已被吊销时，后端抛出 `SessionUnauthorized` 异常（[server/src/server/errors.py](../server/src/server/errors.py)），返回带 `reason` 字段的 401 JSON（带 `Cache-Control: no-store`）：
+请求带了 `login` 或 `admin_login` cookie，但对应令牌不存在、已过期或已被吊销时，后端抛出 `SessionUnauthorized` 异常（[server/src/server/errors.py](../server/src/server/errors.py)），返回带 `reason` 字段的 401 JSON（附带 `Cache-Control: no-store`）：
 
 ```json
 {"detail": "未登录", "reason": "expired"}
 ```
 
-- `reason` 词表包含两项：`expired`（令牌不存在、已过期或已吊销；目前 `login_token` 表没有 `revoked_at` 列，不做细分）和 `disabled`（账号被停用；前端已支持对应的红色终态横幅，待数据库增加 `account.disabled` 列后由后端发出）。保留字符串类型的 `detail` 字段是为了兼容只读 `detail` 的调用方。
+- `reason` 词表包含两项：`expired`（令牌不存在、已过期或已吊销；目前 `login_token` 表没有 `revoked_at` 列，不做细分）和 `disabled`（账号被停用；前端已支持对应的红色停用提示条，待数据库增加 `account.disabled` 列后由后端发出）。保留字符串类型的 `detail` 字段是为了兼容只读 `detail` 的调用方。
 - 两类 401 不带 `reason`：一是登录接口用户名或密码错误返回的 401（属于登录表单校验错误，不是已有会话失效）；二是完全未带 cookie 的匿名请求。退出登录时若所带 cookie 已失效，返回的 401 也会带上 `reason: "expired"`。
-- 前端在已登录（`ready`）状态下收到带 `reason` 的 401 时，进入「留在原页面的过期状态」（保留当前会话列表、消息和未发草稿，锁住输入框并在上方挂常驻警示条，点击「重新登录」弹出登录框就地恢复，详见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)）。除了请求时被动收到 401，服务端还会通过下文的 `/api/events` 推送通道主动下发失效通知。
+- 前端在已登录（`ready`）状态下收到带 `reason` 的 401 时，进入「留在原页面的过期状态」（保留当前会话列表、消息和未发草稿，锁住输入框并在上方挂常驻警示条，点击「重新登录」弹出登录框就地恢复，详见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)）。除了请求时收到 401，服务端还会通过下文的 `/api/events` 推送通道主动推送失效通知。
 
 ## 限流
 
 学生登录（`/api/login`）、管理员登录（`/api/admin/login`）和修改密码（`/api/password`）三个接口均接入了基于 Redis 的失败次数限流（[server/src/server/ratelimit.py](../server/src/server/ratelimit.py)）：
 
-- 双维度独立计数：同时按「账号」和「客户端来源 IP」两个维度统计失败次数，任一维度达到阈值即返回 HTTP 429「尝试次数太多，请 15 分钟后再试」。
-- 窗口与阈值：15 分钟固定窗口内最多允许 5 次失败（`WINDOW_SECONDS = 900`、`MAX_FAILURES = 5`），从第 1 次失败开始计时，后续失败不延长窗口过期时间。接口在执行 Argon2id 密码校验前先查是否已锁定，锁定期间直接返回 429，不消耗密码哈希的 CPU 开销。
-- 账号维度键名：登录接口使用去除首尾空白并转小写后的用户名（`username.strip().lower()`），防止攻击者通过大小写或尾随空格变换绕过同一账号名的计数；修改密码接口使用当前已登录账号的 UUID。两条路径的账号维度计数互不干扰。
-- IP 维度键名：登录与修改密码共用同一个 IP 计数桶（scope 为 `password:ip`），取 `request.client.host`。在校园网 NAT 共享出口 IP 的环境下，同一出口的多名用户连续输错密码可能互相触发 15 分钟 IP 锁定（维护者已知晓并接受这一取舍）。另外需注意反向代理信任前提：uvicorn 默认开启 `proxy_headers=True` 且 `forwarded_allow_ips` 默认只信任本机回环地址；在「后端只监听 `127.0.0.1:3001`、同机前置 Nginx 设置 `X-Forwarded-For`」的标准部署下，`request.client.host` 能正确拿到真实客户端 IP。若有人将后端改为监听 `0.0.0.0` 直接对外暴露，客户端便可伪造 `X-Forwarded-For` 绕过 IP 限流；若前置代理漏传该头，所有用户又会共用 `127.0.0.1` 同一个桶。目前 429 响应尚未附带 `Retry-After` 头，显式固定代理信任配置与补充 `Retry-After` 留待正式部署前处理。
-- 哪些响应计入失败：登录接口只统计 401（账号不存在与密码错误统一返回相同文案并同样计数，避免通过「试几次后是否变 429」探测用户名是否存在）；403（密码正确但账号角色无权登录该端）说明密码已验过，不计入失败。登录或改密成功后，只清除该账号维度的失败计数，IP 维度的计数保留至自然过期，避免顺带清掉同 IP 下其他账号的失败记录。
-- Redis 键前缀与降级：所有限流键统一为 `h2botapp-chat:ratelimit:{scope}:{identifier}`，遵守生产环境 Redis ACL 只授权 `h2botapp-chat:*` 前缀的约束（见 [FINDINGS.md](FINDINGS.md) 2026-11-02 条目）；首次写入通过 `SET ... EX ... NX` 加 `INCR` 设置过期时间，不会留下无 TTL 的键。Redis 连不上时记录警告并放行登录与改密请求，避免缓存故障把所有用户挡在门外。
+- 服务端同时按「账号」和「客户端来源 IP」两个维度独立统计失败次数，任一维度达到阈值即返回 HTTP 429「尝试次数太多，请 15 分钟后再试」。
+- 窗口固定为 15 分钟、阈值 5 次（`WINDOW_SECONDS = 900`、`MAX_FAILURES = 5`），从第 1 次失败开始计时，后续失败不延长窗口过期时间。接口在执行 Argon2id 密码校验前先查是否已锁定，锁定期间直接返回 429，不消耗密码哈希的 CPU 开销。
+- 登录接口的账号维度键使用去除首尾空白并转小写后的用户名（`username.strip().lower()`），防止攻击者通过大小写或尾随空格变换绕过同一用户名的计数；修改密码接口使用当前已登录账号的 UUID。两条路径的账号维度计数互不干扰。
+- 登录与修改密码共用同一个 IP 维度计数桶（scope 为 `password:ip`），取 `request.client.host`。在校园网 NAT 共享出口 IP 的环境下，同一出口的多名用户连续输错密码可能互相触发 15 分钟 IP 锁定（维护者已知晓并接受这一取舍）。另外需注意反向代理信任前提：uvicorn 默认开启 `proxy_headers=True` 且 `forwarded_allow_ips` 默认只信任本机回环地址；在「后端只监听 `127.0.0.1:3001`、同机前置 Nginx 设置 `X-Forwarded-For`」的标准部署下，`request.client.host` 能正确拿到真实客户端 IP。若有人将后端改为监听 `0.0.0.0` 直接对外暴露，客户端便可伪造 `X-Forwarded-For` 绕过 IP 限流；若前置代理漏传该头，所有用户又会共用 `127.0.0.1` 同一个桶。目前 429 响应尚未附带 `Retry-After` 头，显式固定代理信任配置与补充 `Retry-After` 留待正式部署前处理。
+- 登录接口只将 401 计入失败（账号不存在与密码错误统一返回相同文案并同样计数，避免通过「试几次后是否变 429」探测用户名是否存在）；403（密码正确但账号角色无权登录该端）说明密码已验过，不计入失败。登录或改密成功后，只清除该账号维度的失败计数，IP 维度的计数保留至自然过期，避免顺带清掉同 IP 下其他账号的失败记录。
+- 所有限流键统一为 `h2botapp-chat:ratelimit:{scope}:{identifier}`，遵守生产环境 Redis ACL 只授权 `h2botapp-chat:*` 前缀的约束（见 [FINDINGS.md](FINDINGS.md) 2026-11-02 条目）；首次写入通过 `SET ... EX ... NX` 加 `INCR` 设置过期时间，不会留下无 TTL 的键。Redis 连不上时记录警告并放行登录与改密请求，避免缓存故障阻碍正常登录与改密。
 
 ## 吊销路径
 
 以下三条操作会删除 `login_token` 表中的令牌：
 
 - 修改密码（`POST /api/password`）：在同一个数据库事务里写入新密码哈希、清除 `must_change_password` 标记并删除该账号名下的全部 `login_token` 行，随后清除响应中的 `login` 和 `admin_login` 两个 cookie，并通过推送总线向该账号所有在线连接广播 `password_changed`。所有设备（含当前设备）均需用新密码重新登录。
-- 控制台重置密码（`POST /api/admin/accounts/reset-password`）：在同一个事务里写入 10 位随机新密码的哈希、将目标账号的 `must_change_password` 设为 `True` 并删除该账号的全部 `login_token` 行，对普通账号和管理员账号均适用；事务提交后向目标账号的所有在线连接广播 `admin_reset`。
+- 控制台重置密码（`POST /api/admin/accounts/reset-password`）：在同一个事务里写入 10 位随机新密码的哈希、将目标账号的 `must_change_password` 设为 `True` 并删除该账号的全部 `login_token` 行，对学生账号和管理员账号均适用；事务提交后向目标账号的所有在线连接广播 `admin_reset`。
 - 主动退出登录（`POST /api/logout` 与 `POST /api/admin/logout`）：执行 `DELETE ... RETURNING` 仅删除当前 cookie 对应的那一条未过期令牌，并清除对应 cookie。主动退出不发 `/api/events` 推送，同一浏览器内其他标签页的同步退出由前端写入 localStorage 的 `h2bot-logout` 标记触发（见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)「多标签页同步」）。
 
 ## 必须改密标记
@@ -68,34 +70,34 @@
 - 控制台重置密码接口在重置目标账号密码的同时将其设为 `True`。
 - 用户本人在 `POST /api/password` 成功修改密码后，在同一事务内将其清为 `False`。
 
-服务端拦截规则：`RefreshLoginCookie` 中间件在续期 SQL 里一并拿到 `must_change_password`，当该值为真且请求路径属于 `/api/`、又不在豁免名单内时，直接返回 HTTP 403 `{"detail": "请先修改密码，然后才能继续使用", "code": "must_change_password"}`。豁免名单包含七条路径：`/api/login`、`/api/password`、`/api/logout`、`/api/profile`、`/api/status`、`/api/avatar`、`/api/events`。静态资源等非 `/api/` 请求不拦截。
+`RefreshLoginCookie` 中间件在续期 SQL 里一并拿到 `must_change_password`，当该值为真且请求路径属于 `/api/`、又不在豁免名单内时，直接返回 HTTP 403 `{"detail": "请先修改密码，然后才能继续使用", "code": "must_change_password"}`。豁免名单包含七条路径：`/api/login`、`/api/password`、`/api/logout`、`/api/profile`、`/api/status`、`/api/avatar`、`/api/events`。静态资源等非 `/api/` 请求不拦截。
 
-前后端对接：`LoginResponse` 与 `ProfileResponse` 均返回布尔字段 `must_change_password`。前端在登录成功、刷新恢复拉取资料或任意请求收到 `code === "must_change_password"` 的 403 时，只渲染强制改密页并将路径固定在 `/force-change-pwd`（与自助改密的 `/change-pwd` 分开），支持点击「放弃本次登录」注销受限会话退回登录屏；改密成功后先提示「密码已修改，请用新密码重新登录」，再回到原会话路径渲染登录屏用新密码重新登录（完整交互见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)「强制修改密码的拦截」）。
+`LoginResponse` 与 `ProfileResponse` 均返回布尔字段 `must_change_password`。前端在登录成功、刷新恢复拉取资料或任意请求收到 `code === "must_change_password"` 的 403 时，只渲染强制改密页并将路径固定在 `/force-change-pwd`（与自助改密的 `/change-pwd` 分开），支持点击「放弃本次登录」注销受限会话退回登录屏；改密成功后先提示「密码已修改，请用新密码重新登录」，再回到原会话路径渲染登录屏用新密码重新登录（完整交互见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)「强制修改密码的拦截」）。
 
-关于控制台的固定决定（2026-11-06 维护者确定）：服务端不对 `/api/admin/*` 路径执行 `must_change_password` 强制拦截。控制台里的「修改我的密码」弹窗（`ChangeMyPasswordDialog.tsx`）仅作为管理员自助改密入口，不绑定强制拦截逻辑；管理员若重置了学生账号或双角色测试账号，标记照常在聊天侧生效。
+2026-11-06 维护者确定服务端永久不对 `/api/admin/*` 路径执行 `must_change_password` 强制拦截：控制台里的「修改我的密码」弹窗（`ChangeMyPasswordDialog.tsx`）仅作为管理员自助改密入口，不与强制拦截联动；管理员重置学生账号（`role = 'chat'`）后标记照常在聊天侧生效，重置管理员账号虽然也会写入该标记，但控制台不会阻断管理员操作。
 
 ## 推送通道 `/api/events`
 
 后端通过进程内订阅总线 `server/src/server/pushbus.py` 和路由 `server/src/server/routes/events.py` 提供 `GET /api/events` SSE 通道，前端在 `src/session/push-channel.ts`（由 `src/hooks/use-auth-flow.ts` 管理生命周期）建立连接，使在线页面无需等到下次发请求就能立刻获知登录态失效。
 
-- 连接与鉴权：聊天页登录成功后，每个标签页各自创建 `new EventSource("/api/events")`，同源自动携带 `login` cookie。未登录或只带 `admin_login` cookie 返回 401；`admin` 角色若持聊天侧令牌访问返回 403。该接口在 `must_change_password` 豁免名单内。
-- 事件格式：统一使用命名事件 `state`。连接建立后服务端立即发送首帧 `data: {"valid": true, "account": "<用户名>"}`，网络闪断重连成功后也会先收到这一帧；当登录态失效时，服务端发送 `data: {"valid": false, "reason": "…", "message": "…"}` 并主动关闭该流。空闲期间每 15 秒发送一行 `: ping` 注释帧保持连接，响应头同样带 `Cache-Control: no-store` 与 `X-Accel-Buffering: no`。
-- `reason` 取值：共三个值，分别为 `expired`（定时清扫删除了过期令牌）、`password_changed`（账号修改了密码）和 `admin_reset`（管理员重置了密码）；前端对词表之外的未知 `reason` 也按失效处理。`disabled` 待未来补上 `account.disabled` 列后接入。
-- 前端收到失效帧与断线重连：收到 `valid: false` 后，聊天页进入与带 `reason` 的 401 相同的「留在原页面的过期状态」（处于强制改密页时则直接带提示退回登录屏）。当 `EventSource` 的 `readyState` 变为 `CLOSED` 时，由于浏览器 `error` 事件不暴露 HTTP 状态码（网关 502 临时故障与 cookie 失效后的 401 表现相同），`push-channel.ts` 会先请求一次 `/api/profile` 探明原因：若返回 401，确认登录态已失效，停止重连并进入会话过期状态；若为网络错误或 5xx 临时故障，则按 1 秒起步、每次翻倍、上限 30 秒的退避间隔重新建立 `EventSource` 连接。重新登录成功后会创建全新的推送连接。
-- 单进程约束：`pushbus.py` 在进程内存中维护 `account_id` 到有界队列集合（单队列上限 32 条，满时丢弃新帧并记 debug 日志，关闭信号保证送达）的映射，依赖单 worker 运行规则。
+- 聊天页登录成功后，每个标签页各自创建 `new EventSource("/api/events")`，同源自动携带 `login` cookie。未登录或只带 `admin_login` cookie 返回 401；`admin` 角色若持令牌访问该接口返回 403。该接口在 `must_change_password` 豁免名单内。
+- 通道统一使用命名事件 `state`。连接建立后服务端立即发送首帧 `data: {"valid": true, "account": "<用户名>"}`，网络闪断重连成功后也会先收到这一帧；当登录态失效时，服务端发送 `data: {"valid": false, "reason": "…", "message": "…"}` 并主动关闭该流。空闲期间每 15 秒发送一行 `: ping` 注释帧保持连接，响应头同样带 `Cache-Control: no-store` 与 `X-Accel-Buffering: no`。
+- 推送帧的 `reason` 共三个值：`expired`（定时清扫删除了过期令牌）、`password_changed`（账号修改了密码）和 `admin_reset`（管理员重置了密码）；前端对词表之外的未知 `reason` 也按失效处理。`disabled` 待未来补上 `account.disabled` 列后接入。
+- 收到 `valid: false` 后，聊天页进入与带 `reason` 的 401 相同的「留在原页面的过期状态」（处于强制改密页时则直接带提示退回登录屏）。当 `EventSource` 的 `readyState` 变为 `CLOSED` 时，由于浏览器 `error` 事件不暴露 HTTP 状态码（网关 502 临时故障与 cookie 失效后的 401 表现相同），`push-channel.ts` 会先请求一次 `/api/profile` 探明原因：若返回 401，确认登录态已失效，停止重连并进入会话过期状态；若为网络错误或 5xx 临时故障，则按 1 秒起步、每次翻倍、上限 30 秒的退避间隔重新建立 `EventSource` 连接。重新登录成功后会创建全新的推送连接。
+- `pushbus.py` 在进程内存中维护 `account_id` 到有界队列集合（单队列上限 32 条，满时丢弃新帧并记 debug 日志，关闭信号保证送达）的映射，依赖单 worker 运行规则。
 
 ## 人机验证（Turnstile）
 
 `/api/login` 和 `/api/admin/login` 在检查限流锁定与校验密码之前，先校验 Cloudflare Turnstile 一次性令牌：
 
-- 前端按需挂载：登录界面初始不加载验证组件，用户点击「登录」按钮后才由 `src/hooks/use-turnstile.ts` 显式渲染 Turnstile widget（公开的 sitekey 写在该文件中），拿到令牌后放入请求体的 `cf-turnstile-response` 字段提交。从点击到出结果期间登录按钮保持禁用加转圈，脚本加载（上限 10 秒）、挑战回调与登录请求（上限 15 秒）各阶段均有超时出口。
-- 服务端严格校验：[server/src/server/turnstile.py](../server/src/server/turnstile.py) 用服务端密钥调用 Cloudflare `siteverify` 接口，要求 `success` 为真、`action` 匹配当前接口约定值（`login` 或 `admin_login`）、且返回的 `hostname` 在 `.env` 的 `TURNSTILE_HOSTNAMES` 白名单内。任一条件不满足、配置缺失或 `siteverify` 请求本身失败，均拒绝放行并返回 HTTP 403「人机验证未通过，请确认后重试」。未通过人机验证的请求不查数据库、不跑 Argon2id，也不计入失败限流次数。
-- 令牌不复用：每个 Turnstile 令牌只能兑换一次。验证失败或后端返回密码错误后，当前登录按钮锁住，待用户修改用户名或密码输入时销毁旧 widget 并解锁按钮，下次点击重新生成新令牌；若是连不上服务器的传输错误则不锁按钮，可直接再次点击重试。
-- 环境变量：`.env` 中配置 `TURNSTILE_SECRET`（仅保存在服务端）与 `TURNSTILE_HOSTNAMES`（逗号分隔的主机名白名单；本地开发用 `localhost`，正式环境填真实域名且移除 `localhost` / `127.0.0.1`，同时需在 Cloudflare 控制台将该域名加入 widget 允许列表）。已登录后的聊天、改密和控制台业务接口受登录 cookie 保护，不重复要求人机验证。
+- 登录界面初始不加载验证组件，用户点击「登录」按钮后才由 `src/hooks/use-turnstile.ts` 显式渲染 Turnstile widget（公开的 sitekey 写在该文件中），拿到令牌后放入请求体的 `cf-turnstile-response` 字段提交。从点击到出结果期间登录按钮保持禁用加转圈，脚本加载（上限 10 秒）、挑战回调与登录请求（上限 15 秒）各阶段均有超时出口。
+- [server/src/server/turnstile.py](../server/src/server/turnstile.py) 用服务端密钥调用 Cloudflare `siteverify` 接口，要求 `success` 为真、`action` 匹配当前接口约定值（`login` 或 `admin_login`）、且返回的 `hostname` 在 `.env` 的 `TURNSTILE_HOSTNAMES` 白名单内。任一条件不满足、配置缺失或 `siteverify` 请求本身失败，均拒绝放行并返回 HTTP 403「人机验证未通过，请确认后重试」。未通过人机验证的请求不查数据库、不跑 Argon2id，也不计入失败限流次数。
+- 每个 Turnstile 令牌只能兑换一次。验证失败或后端返回密码错误后，当前登录按钮锁住，待用户修改用户名或密码输入时销毁旧 widget 并解锁按钮，下次点击重新生成新令牌；若是连不上服务器的传输错误则不锁按钮，可直接再次点击重试。
+- `.env` 中需配置 `TURNSTILE_SECRET`（仅保存在服务端）与 `TURNSTILE_HOSTNAMES`（逗号分隔的主机名白名单；本地开发用 `localhost`，正式环境填真实域名且移除 `localhost` / `127.0.0.1`，同时需在 Cloudflare 控制台将该域名加入 widget 允许列表）。已登录后的聊天、改密和控制台业务接口受登录 cookie 保护，不重复要求人机验证。
 
 ## 已知限制
 
-- `disabled` 原因值后端尚未发出：`account.disabled` 列尚未创建（见 [ACCOUNT_MANAGEMENT.md](ACCOUNT_MANAGEMENT.md)「数据库要加的」），前端已实现对应的红色不可重登提示，待建列并接入鉴权层后即可打通。
-- `login_token` 表无 `revoked_at` 列：已吊销和已清扫的令牌直接从表中删除，因此会话类 401 统一返回 `reason: "expired"`，不区分自然过期与主动吊销。
+- `account.disabled` 列尚未创建（见 [ACCOUNT_MANAGEMENT.md](ACCOUNT_MANAGEMENT.md)「数据库要加的」），后端暂未发出 `reason: "disabled"`；前端已实现对应的不带重新登录按钮的红色提示条，建列并接入鉴权层后即可生效。
+- `login_token` 表无 `revoked_at` 列，已吊销和已清扫的令牌直接从表中删除，因此会话类 401 统一返回 `reason: "expired"`，不区分自然过期与主动吊销。
 - IP 限流桶在同出口用户间共享，且反向代理信任边界目前依赖 uvicorn 默认只信回环地址的隐含行为，429 响应也尚未附带 `Retry-After` 头（见上文「限流」）。
 - cookie 未设绝对会话时长上限，且本地默认配置未开启 `Secure` 标志与 `__Host-` 前缀，公网 HTTPS 部署时需一并补齐开关。

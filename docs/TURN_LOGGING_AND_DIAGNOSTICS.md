@@ -12,13 +12,13 @@
 %(asctime)s %(levelname)s %(name)s [turn %(turn_id)s] %(message)s
 ```
 
-- 对话和停止两个接口在入口处调用 `set_turn_context(turn_id)`，将轮次编号存入 `contextvars`；`logging.Filter`（`_TurnFilter`）会把它注入该上下文产生的每条日志。`asyncio` 创建后台任务时会自动复制上下文，因此流式中继、落库收尾等后台任务的日志都会自动带上同一个 `turn_id`；不在轮次上下文内的日志（服务启动、定时清扫、第三方库）此处输出 `-`。
+- 对话和停止两个接口在入口处调用 `set_turn_context(turn_id)`，将轮次编号存入 `contextvars`；`logging.Filter`（`_TurnFilter`）会把它注入该上下文产生的每条日志。`asyncio` 创建后台任务时会自动复制上下文，因此流式中继、写数据库收尾等后台任务的日志都会自动带上同一个 `turn_id`；不在轮次上下文内的日志（服务启动、定时清扫、第三方库）此处输出 `-`。
 - 停止接口写入的日志携带同一轮的编号，可以直接和对话接口的日志串起来看。
 - 终端控制台输出保持 uvicorn 默认的格式和颜色，不套用文件日志模板。
 
 ## 每轮一行：turn_summary
 
-每轮问答结束落定（包括开轮前即命中停止标记的路径）时，后端通过 `_log_turn_summary` 输出一行键值对摘要，便于用 `grep` 检索统计。每轮只输出一次，重试与事后上游核对不会重复打印。
+每轮问答结束时（包括开轮前即命中停止标记的路径），后端通过 `_log_turn_summary` 输出一行键值对摘要，便于用 `grep` 检索统计。每轮只输出一次，重试与事后上游核对不会重复打印。
 
 ```
 turn_summary turn_id=… chat_id=… account_id=… outcome=… duration_ms=… first_byte_ms=… bytes_sent=… stop_sent=… db_written=… progress_events=… done_status=…
@@ -46,7 +46,7 @@ turn_summary turn_id=… chat_id=… account_id=… outcome=… duration_ms=… 
 
 只有把 `.env` 中的 `DEBUG` 设为 `1`（`settings.debug == 1` 时将 `server` 日志级别切到 `DEBUG`，见 [server/src/server/settings.py](../server/src/server/settings.py)），才会输出以下全文日志：
 
-- 前端发来的对话请求体全文；
+- 前端发来的对话请求体全文（`logger.debug("对话请求全文 …")`）；
 - 发给 FastGPT 的请求体全文；
 - 上游流式返回的每一行原文（下节列出的敏感事件除外）；
 - 转发给前端页面的每一帧（含进度帧）。

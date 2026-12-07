@@ -79,4 +79,4 @@ curl -sL https://raw.githubusercontent.com/labring/FastGPT/v4.14.5/<路径>
 
 ## 登录状态
 
-登录凭据存在名为 `login` 的 cookie 里：cookie 里放令牌原文，数据库的 `login_token` 表存它的哈希。有效期 7 天，除 `/api/status` 外每个带 cookie 的请求都会续期 7 天。未登录的请求返回 401（JSON；带失效 cookie 的会话类 401 还会附带 `reason` 字段，见 [docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md](../docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md)）。返回 401 时服务端不删 cookie，主动清 cookie 的只有退出登录、控制台退出登录和修改密码三条路径；因此带了过期 cookie 的请求会让页面进入留在原页面的会话过期状态（顶部或输入区上方提示并允许就地重新登录），不会直接清空当前页面。
+登录凭据存在名为 `login` 的 cookie 里：cookie 里放令牌原文，数据库的 `login_token` 表存它的哈希。有效期 7 天，除 `/api/status` 外每个带 cookie 的请求都会续期 7 天。未登录的请求返回 401（JSON；带失效 cookie 的会话类 401 还会附带 `reason` 字段，见 [docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md](../docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md)）。返回 401 时服务端不删 cookie，主动清 cookie 的只有退出登录、控制台退出登录和修改密码三条路径；因此带了过期 cookie 的请求会让页面进入留在原页面的会话过期状态（输入区分隔线上方挂出提示并允许就地重新登录），不会直接清空当前页面。
