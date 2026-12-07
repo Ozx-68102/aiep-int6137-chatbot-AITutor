@@ -42,7 +42,9 @@
 
 维护者于 2026-11-05 确定保留上游答案审查工作流不动，后端按上游固定整块返回处理；前端在收到本轮新回答后用打字机组件在 1 到 3 秒内渐进显示（每次间隔 60 毫秒，分 17 到 50 步播完，历史消息与刷新恢复直接完整显示，详见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)「打字机播放」）。
 
-后端请求上游时固定开启 `detail: true`（[server/src/server/upstream/chat_api.py](../server/src/server/upstream/chat_api.py)），用于提取 `flowNodeStatus` 转为进度帧。上游同时发来的 `flowNodeResponse`（含历史预览）和 `updateVariables`（含 `academy_lesson_id`、`academy_progress`、`cls` 等学生相关变量）属于敏感数据：后端既不转发给前端，也不在任何日志级别（含 `DEBUG=1`）下打印原文，只记录事件名与字节长度（`_SENSITIVE_EVENTS`）。
+后端请求上游时固定开启 `detail: true`（[server/src/server/upstream/chat_api.py](../server/src/server/upstream/chat_api.py)），用于提取 `flowNodeStatus` 转为进度帧。上游同时发来的 `flowNodeResponse`（含历史预览）、`flowResponses`（整轮节点输出汇总）和 `updateVariables`（含 `academy_lesson_id`、`academy_progress`、`cls` 等学生相关变量）属于敏感数据：后端既不转发给前端，也不在任何日志级别（含 `DEBUG=1`）下打印原文，只记录事件名与字节长度（`_SENSITIVE_EVENTS`）。
+
+上游的业务错误在 `stream: true` 下不走 HTTP 状态码：鉴权失败、积分不足、会话生成锁没放开（`chatIsGenerating`）、`responseChatItemId` 重复、工作流运行异常，都是 HTTP 200 加一帧 `event: error`，随后直接结束流，不发 `[DONE]`。后端读到这一帧就把载荷截断后记一行 `FastGPT 流内错误` 错误日志并抛 `FastGPTError`，这一轮按上游失败收尾（`done` 帧 `status: failed, reason: upstream`）。
 
 ## 轮次编号
 

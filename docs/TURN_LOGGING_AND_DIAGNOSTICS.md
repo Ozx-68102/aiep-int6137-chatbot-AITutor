@@ -55,7 +55,9 @@ turn_summary turn_id=… chat_id=… account_id=… outcome=… duration_ms=… 
 
 ## 不写入日志的敏感内容
 
-上游在 `detail: true` 下返回的 `flowNodeResponse`（节点输出明细，含历史对话预览）和 `updateVariables`（全量工作流变量，含学生相关字段）两类事件，在任何日志级别（包括 `DEBUG=1`）下都不会整行写入日志，只记录事件名和字节长度（见 [server/src/server/upstream/chat_api.py](../server/src/server/upstream/chat_api.py) 的 `_SENSITIVE_EVENTS` 分支）。
+上游在 `detail: true` 下返回的 `flowNodeResponse`（节点输出明细，含历史对话预览）、`flowResponses`（整轮节点输出汇总）和 `updateVariables`（全量工作流变量，含学生相关字段）三类事件，在任何日志级别（包括 `DEBUG=1`）下都不会整行写入日志，只记录事件名和字节长度（见 [server/src/server/upstream/chat_api.py](../server/src/server/upstream/chat_api.py) 的 `_SENSITIVE_EVENTS` 分支）。
+
+上游流里的 `event: error` 帧不受 `DEBUG` 开关影响，总会记一行 `FastGPT 流内错误 {...}`（载荷截断到 500 字符）。看到 `outcome=failed` 而响应状态是 200 时，先找这一行：`chatIsGenerating` 表示上游这场会话上一轮还没收尾，`Chat dataId already exists` 表示本轮编号在上游已经用过（软删除过的编号也算）。
 
 日常 `INFO` 级别不含提问和回答正文。无论开启哪种级别，`logs/server.log` 以及下方 `turn_dump` 输出的文本预览都不得粘贴到提交说明、文档或公开 issue 中（见 [AGENTS.md](../AGENTS.md) 与 [server/AGENTS.md](../server/AGENTS.md)）。
 

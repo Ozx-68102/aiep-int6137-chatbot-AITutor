@@ -28,10 +28,14 @@ from server.url import join_url
 logger = logging.getLogger("server.fastgpt")
 
 
-# 这两类事件的载荷带学生数据和对话历史预览：任何级别（包括 debug）
+# 这几类事件的载荷带学生数据和对话历史预览：任何级别（包括 debug）
 # 都不整行写进日志，只记事件名和字节数；也绝不 yield 给调用方。
-_SENSITIVE_EVENTS = frozenset({"flowNodeResponse", "updateVariables"})
+# flowResponses 是整轮节点输出的汇总，内容和 flowNodeResponse 同类。
+_SENSITIVE_EVENTS = frozenset({"flowNodeResponse", "flowResponses", "updateVariables"})
 _FLOW_NODE_STATUS = "flowNodeStatus"
+# stream:true 时上游的业务错误（鉴权、积分、chatIsGenerating、编号重复、
+# 工作流异常）不走 HTTP 状态码，而是 HTTP 200 加一帧 event: error，随后结束流。
+_ERROR_EVENT = "error"
 
 
 def _json(payload: object) -> str:
@@ -123,6 +127,18 @@ class ChatApiMixin:
                         if progress is not None:
                             yield progress
                         continue
+                    if current_event == _ERROR_EVENT:
+                        # 载荷形如 {"code":504001,"statusText":"chatIsGenerating",
+                        # "message":"..."}，有的只有 message。不带密钥和学生文字，
+                        # 截断后写进日志：不记的话 DEBUG 关着时只看得到失败，
+                        # 看不到原因。
+                        error_body = stripped.removeprefix("data:").strip()
+                        logger.error("FastGPT 流内错误 %s", error_body[:500])
+                        raise FastGPTError(
+                            "events",
+                            upstream_status=response.status_code,
+                            snippet=error_body,
+                        )
                     piece = _piece(stripped)
                     if piece is None:
                         continue
