@@ -29,13 +29,13 @@ const zhCN = {
   like: '点赞',
   dislike: '点踩',
   replyStopped: '对话已停止',
-  replyStopFailed: '没能停掉，这一轮还在写',
-  roundBusy: '这场对话还有一条正在回答，等它答完再发',
+  replyStopFailed: '未能停止生成，回复仍在继续',
+  roundBusy: '当前会话正在生成回复，请等待完成后再发送',
   waitForReply: '请等待 AI 回答完毕',
   image: '图片',
-  imageUnavailable: '图片没能显示',
+  imageUnavailable: '图片无法显示',
   chart: '图表',
-  chartUnavailable: '图表没能显示',
+  chartUnavailable: '图表无法显示',
 };
 
 export type ChatCopy = typeof zhCN;
@@ -68,13 +68,13 @@ const zhTW: ChatCopy = {
   like: '點讚',
   dislike: '點踩',
   replyStopped: '對話已停止',
-  replyStopFailed: '沒能停掉，這一輪還在寫',
-  roundBusy: '這場對話還有一條正在回答，等它答完再發',
+  replyStopFailed: '未能停止生成，回覆仍在繼續',
+  roundBusy: '目前對話正在生成回覆，請等待完成後再發送',
   waitForReply: '請等待 AI 回答完畢',
   image: '圖片',
-  imageUnavailable: '圖片沒能顯示',
+  imageUnavailable: '圖片無法顯示',
   chart: '圖表',
-  chartUnavailable: '圖表沒能顯示',
+  chartUnavailable: '圖表無法顯示',
 };
 
 const en: ChatCopy = {
@@ -97,7 +97,7 @@ const en: ChatCopy = {
   stop: 'Stop',
   backToBottom: 'Back to bottom',
   thinking: 'Thinking…',
-  replyInterrupted: "Couldn't generate the reply",
+  replyInterrupted: 'Failed to generate reply',
   retry: 'Retry',
   edit: 'Edit',
   copy: 'Copy',
@@ -105,13 +105,14 @@ const en: ChatCopy = {
   like: 'Like',
   dislike: 'Dislike',
   replyStopped: 'The conversation was stopped',
-  replyStopFailed: 'Could not stop it — this answer is still being written',
-  roundBusy: 'This chat still has an answer coming. Send again when it is done.',
+  replyStopFailed: 'Unable to stop generation. The reply is still in progress.',
+  roundBusy:
+    'A reply is still being generated in this chat. Please wait until it finishes before sending.',
   waitForReply: 'Please wait for the AI to finish answering',
   image: 'Image',
-  imageUnavailable: 'The image could not be shown',
+  imageUnavailable: 'Unable to display image',
   chart: 'Chart',
-  chartUnavailable: 'The chart could not be shown',
+  chartUnavailable: 'Unable to display chart',
 };
 
 export const chat: Record<Locale, ChatCopy> = {'zh-CN': zhCN, 'zh-TW': zhTW, en};

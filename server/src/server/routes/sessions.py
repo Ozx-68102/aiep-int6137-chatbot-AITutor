@@ -51,16 +51,16 @@ logger = logging.getLogger("server.routes.sessions")
 router = APIRouter()
 
 # /partial 只回答「还在写吗」：其余一切情况的 404 都是这句话。
-_PARTIAL_NOT_STREAMING = "这一轮已经不在写了"
+_PARTIAL_NOT_STREAMING = "当前会话无正在生成的回复"
 # 点赞点踩（第四期）：轮次找不到、上游没收到，各一句。detail 一律字符串。
-_FEEDBACK_TURN_MISSING = "找不到这一轮，没法记反馈"
-_FEEDBACK_UPSTREAM_ERROR = "反馈没送到，稍后再试"
+_FEEDBACK_TURN_MISSING = "未找到对应的对话记录，无法提交反馈"
+_FEEDBACK_UPSTREAM_ERROR = "反馈提交失败，请稍后重试"
 # 读端点碰上数据库读不出来时的 503：不能把错误吞成 200 加空列表，
 # 那会把数据库故障伪装成「没有记录」，页面分不清。
-_SESSIONS_READ_ERROR = "暂时读不到会话列表，请稍后再试"
-_MESSAGES_READ_ERROR = "暂时读不到记录，请稍后再试"
+_SESSIONS_READ_ERROR = "暂时无法加载会话列表，请稍后重试"
+_MESSAGES_READ_ERROR = "暂时无法加载会话记录，请稍后重试"
 # 删会话：本地数据库出错回 503，此时上游一点没动，会话完好可重试。
-_DELETE_DB_ERROR = "暂时删不掉会话，请稍后再试"
+_DELETE_DB_ERROR = "暂时无法删除会话，请稍后重试"
 
 
 @router.get("/api/sessions")
@@ -74,7 +74,7 @@ def list_sessions(
     except SQLAlchemyError:
         # 数据库读不出来：如实报 503。忽略的话页面会以为这个账号
         # 一场会话都没有。
-        logger.warning("会话列表读不出来", exc_info=True)
+        logger.warning("读取会话列表失败", exc_info=True)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, _SESSIONS_READ_ERROR
         ) from None
@@ -149,7 +149,9 @@ async def delete_session(
     try:
         outcome = await asyncio.to_thread(_delete_session_row, session_id, login_cookie)
     except SQLAlchemyError:
-        logger.warning("删会话 %s：本地数据库出错", session_id, exc_info=True)
+        logger.warning(
+            "删除会话失败 session_id=%s：本地数据库异常", session_id, exc_info=True
+        )
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, _DELETE_DB_ERROR
         ) from None
@@ -171,7 +173,7 @@ async def delete_session(
         await fastgpt.delete_history(session_id)
     except FastGPTError as exc:
         logger.warning(
-            "删会话 %s：本地已处理（%s），上游历史没删掉：%s",
+            "删除会话 session_id=%s：本地已处理（%s），清理上游历史失败：%s",
             session_id,
             outcome,
             exc,
@@ -270,7 +272,7 @@ async def read_session_messages(
         # 的 docstring）：这里捕获后回 503，不让数据库故障伪装成「空会话」。
         # 上游失败由 backfill_session 自己转成 502（HTTPException），
         # 不会被这个 except 截住。
-        logger.warning("会话 %s 记录读不出来", session_id, exc_info=True)
+        logger.warning("读取会话消息记录失败 session_id=%s", session_id, exc_info=True)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, _MESSAGES_READ_ERROR
         ) from None

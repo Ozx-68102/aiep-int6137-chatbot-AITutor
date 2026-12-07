@@ -25,7 +25,7 @@ export class BubbleBoundary extends Component<
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
-    console.error('bubble render failed', error, errorInfo);
+    console.error('[frontend] 消息气泡渲染异常：', error, errorInfo);
   }
 
   render(): ReactNode {

@@ -33,7 +33,9 @@ async def register_failure(scope: str, identifier: str) -> None:
         if await client.set(key, 1, ex=WINDOW_SECONDS, nx=True) is None:
             await client.incr(key)
     except RedisError:
-        logger.warning("Redis 写不进限流计数 %s，放行这一次失败", key, exc_info=True)
+        logger.warning(
+            "写入 Redis 限流计数失败 key=%s，本次降级放行", key, exc_info=True
+        )
 
 
 async def is_locked(scope: str, identifier: str) -> bool:
@@ -42,7 +44,9 @@ async def is_locked(scope: str, identifier: str) -> bool:
     try:
         count = await get_redis().get(key)
     except RedisError:
-        logger.warning("Redis 读不到限流计数 %s，按没锁处理", key, exc_info=True)
+        logger.warning(
+            "读取 Redis 限流计数失败 key=%s，降级按未锁定处理", key, exc_info=True
+        )
         return False
     return count is not None and int(count) >= MAX_FAILURES
 
@@ -53,7 +57,7 @@ async def clear_failures(scope: str, identifier: str) -> None:
     try:
         await get_redis().delete(key)
     except RedisError:
-        logger.warning("Redis 清不掉限流计数 %s", key, exc_info=True)
+        logger.warning("清除 Redis 限流计数失败 key=%s", key, exc_info=True)
 
 
 def _key(scope: str, identifier: str) -> str:

@@ -29,22 +29,22 @@ class AvatarError(Exception):
 def normalize(data: bytes) -> bytes:
     """把传上来的图处理成头像。处理不了就抛 AvatarError。"""
     if len(data) == 0:
-        raise AvatarError("文件是空的")
+        raise AvatarError("上传的文件为空")
     if len(data) > MAX_UPLOAD_BYTES:
-        raise AvatarError("文件太大，请传 5 MB 以内的")
+        raise AvatarError("图片大小不能超过 5 MB")
 
     try:
         image = Image.open(BytesIO(data))
         image_format = image.format
         if image_format is None or image_format not in _ALLOWED_FORMATS:
-            raise AvatarError("只支持 PNG、JPEG、HEIC")
+            raise AvatarError("仅支持 PNG、JPEG、HEIC 格式的图片")
         if image.width * image.height > MAX_PIXELS:
-            raise AvatarError("图片太大了")
+            raise AvatarError("图片分辨率过高，请上传不超过 2000 万像素的图片")
         image.load()
     except AvatarError:
         raise
     except (UnidentifiedImageError, OSError, ValueError) as error:
-        raise AvatarError("这不是能打开的图片") from error
+        raise AvatarError("无法识别的图片文件，请上传有效的图片") from error
 
     # 先按 EXIF 里的方向摆正，再转成 RGBA：重新编码以后 EXIF 就没了。
     image = ImageOps.exif_transpose(image).convert("RGBA")

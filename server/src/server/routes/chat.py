@@ -38,7 +38,7 @@ logger = logging.getLogger("server.routes.chat")
 
 router = APIRouter()
 
-_ROUND_BUSY = "这一场会话还有一轮在写，等它答完再发"
+_ROUND_BUSY = "当前会话正在生成回复，请等待完成后再发送"
 
 
 async def _clear_failed_turn(
@@ -56,7 +56,7 @@ async def _clear_failed_turn(
     await asyncio.to_thread(chat_log.delete_round, chat_id, turn_id)
 
     if not await fastgpt.delete_round(chat_id, str(turn_id)):
-        logger.warning("删不掉上游记录 %s", turn_id)
+        logger.warning("删除上游轮次记录失败 turn_id=%s", turn_id)
         return
     records_cache.pop(chat_id, None)
 
@@ -92,7 +92,7 @@ async def chat(
     if await current_turn_id(body.chat_id) == turn_id:
         if await round_in_flight(body.chat_id):
             raise HTTPException(status.HTTP_409_CONFLICT, _ROUND_BUSY)
-        logger.info("这一轮已经登记过 %s，不再重开", body.chat_id)
+        logger.info("收到已登记的重复轮次请求 chat_id=%s，返回空流", body.chat_id)
         return StreamingResponse(
             empty_sse(), media_type="text/event-stream", headers=SSE_HEADERS
         )
@@ -119,7 +119,7 @@ async def chat(
         written = await asyncio.to_thread(
             record_stopped_round, body.chat_id, body.turn_id, body.message
         )
-        logger.info("这一轮发出之前就被停止 %s", body.chat_id)
+        logger.info("轮次在请求上游前已被中止 chat_id=%s", body.chat_id)
         log_turn_summary(
             turn_id=turn_id,
             chat_id=body.chat_id,

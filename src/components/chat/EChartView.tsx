@@ -72,12 +72,12 @@ export function EChartView({
           chart.setOption(option);
           onReadyRef.current?.();
         } catch (error) {
-          reportChartIssue(chartKey, '初始化或设置配置时抛错', error);
+          reportChartIssue(chartKey, 'ECharts 实例初始化或配置应用异常', error);
           setFailed(true);
         }
       },
       (error: unknown) => {
-        reportChartIssue(chartKey, 'echarts 代码没能加载', error);
+        reportChartIssue(chartKey, 'ECharts 模块加载失败', error);
         setFailed(true);
       },
     );

@@ -147,7 +147,7 @@ class ChatApiMixin:
                         return
         except httpx2.HTTPError as exc:
             # 连不上、读超时这些都算上游的问题，记一行就够，不输出整页栈。
-            logger.error("FastGPT 连不上 %s：%s", chat_id, exc)
+            logger.error("FastGPT 请求网络或超时异常 chat_id=%s：%s", chat_id, exc)
             raise FastGPTError("events") from None
 
     async def stop_chat(self, chat_id: UUID) -> bool:
@@ -170,7 +170,7 @@ class ChatApiMixin:
                 },
             )
         except httpx2.HTTPError as exc:
-            logger.error("FastGPT 停止请求发不出去 %s：%s", chat_id, exc)
+            logger.error("FastGPT 停止请求异常 chat_id=%s：%s", chat_id, exc)
             return False
         if response.status_code != 200:
             logger.error("FastGPT 停止返回 %s", response.status_code)

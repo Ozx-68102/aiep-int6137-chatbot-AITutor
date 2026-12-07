@@ -11,10 +11,10 @@ const zhCN = {
   profile: '系统设置',
   close: '关闭',
   cancel: '取消',
-  actionFailed: '操作没成功，请再试一次',
-  pageError: '页面出了点问题',
+  actionFailed: '操作失败，请重试',
+  pageError: '页面发生错误',
   refreshPage: '刷新页面',
-  newVersionRefresh: '有新版本了，刷新页面即可',
+  newVersionRefresh: '检测到新版本，请刷新页面以更新',
 };
 
 export type CommonCopy = typeof zhCN;
@@ -24,10 +24,10 @@ const zhTW: CommonCopy = {
   profile: '系統設定',
   close: '關閉',
   cancel: '取消',
-  actionFailed: '操作沒成功，請再試一次',
-  pageError: '頁面出了點問題',
+  actionFailed: '操作失敗，請重試',
+  pageError: '頁面發生錯誤',
   refreshPage: '重新整理頁面',
-  newVersionRefresh: '有新版本了，重新整理頁面即可',
+  newVersionRefresh: '偵測到新版本，請重新整理頁面以更新',
 };
 
 const en: CommonCopy = {
@@ -35,10 +35,10 @@ const en: CommonCopy = {
   profile: 'System settings',
   close: 'Close',
   cancel: 'Cancel',
-  actionFailed: "That didn't work. Please try again.",
-  pageError: 'Something went wrong',
+  actionFailed: 'Action failed. Please try again.',
+  pageError: 'An unexpected error occurred',
   refreshPage: 'Reload page',
-  newVersionRefresh: 'A new version is available — reload the page.',
+  newVersionRefresh: 'A new version is available. Please reload the page.',
 };
 
 export const common: Record<Locale, CommonCopy> = {'zh-CN': zhCN, 'zh-TW': zhTW, en};

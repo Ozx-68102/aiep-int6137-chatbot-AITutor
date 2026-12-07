@@ -10,7 +10,7 @@ from pydantic_core import ErrorDetails
 
 logger = logging.getLogger("server.errors")
 
-LOGIN_REQUIRED = "未登录"
+LOGIN_REQUIRED = "未登录或会话已过期，请重新登录"
 # 会话类 401 的 reason 词表（docs/ACCOUNT_MANAGEMENT.md「会话状态通道」的最小
 # HTTP 版）：令牌不认识/已过期/被吊销一律 expired（无法也无需细分）；disabled
 # （账号被停用）等 account.disabled 列建好再接上（见同文档「数据库要加的」）。
@@ -18,7 +18,7 @@ LOGIN_REQUIRED = "未登录"
 REASON_EXPIRED = "expired"
 REASON_DISABLED = "disabled"
 SERVER_ERROR = "服务器错误"
-NO_LANGUAGE = "账号没有语言设置"
+NO_LANGUAGE = "账号语言配置异常，请联系管理员"
 
 
 class SessionUnauthorized(HTTPException):
@@ -103,11 +103,11 @@ def _validation_text(error: ErrorDetails) -> str:
     message = error["msg"].removeprefix("Value error, ")
     kind = error.get("type")
     if kind == "missing":
-        return "缺少这个字段"
+        return "缺少必填字段"
     if kind == "json_invalid":
-        return "请求的正文不是合法的 JSON"
+        return "请求体不是合法的 JSON"
     if kind in {"model_type", "model_attributes_type"}:
-        return "请求的正文不是一个对象"
+        return "请求体必须是 JSON 对象"
     if kind in {
         "uuid_parsing",
         "uuid_validation",
@@ -116,12 +116,12 @@ def _validation_text(error: ErrorDetails) -> str:
         "int_type",
         "bool_type",
     }:
-        return "格式不对"
+        return "格式不正确"
     limits = error.get("ctx")
     if kind == "string_too_short" and isinstance(limits, dict):
-        return f"长度不能少于 {limits.get('min_length', '?')}"
+        return f"长度不能少于 {limits.get('min_length', '?')} 个字符"
     if kind == "string_too_long" and isinstance(limits, dict):
-        return f"长度不能超过 {limits.get('max_length', '?')}"
+        return f"长度不能超过 {limits.get('max_length', '?')} 个字符"
     return message
 
 

@@ -93,7 +93,7 @@ def _describe(step: str, upstream_status: int | None, snippet: str | None) -> st
     if upstream_status is not None:
         parts.append(f"上游状态 {upstream_status}")
     if snippet:
-        parts.append(f"响应开头：{snippet}")
+        parts.append(f"响应片段：{snippet}")
     return "，".join(parts)
 
 

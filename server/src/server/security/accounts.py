@@ -16,9 +16,9 @@ from server.security.tokens import renew_login_token
 UNAUTHORIZED = "用户名或密码不正确"
 ROLE_CHAT = "chat"
 ROLE_ADMIN = "admin"
-ROLE_DENIED_CHAT = "这个账号不能登录聊天页"
-ROLE_DENIED_ADMIN = "这个账号不能登录控制台"
-RATE_LIMITED = "尝试次数太多，请 15 分钟后再试"
+ROLE_DENIED_CHAT = "该账号无权登录聊天端"
+ROLE_DENIED_ADMIN = "该账号无权登录管理员控制台"
+RATE_LIMITED = "尝试次数过多，请 15 分钟后再试"
 # 限流计数分两个维度，各自锁各自的：账号和来源 IP。scope 会拼进 Redis 的键名
 # （h2botapp-chat:ratelimit:{scope}:{identifier}，见 ratelimit.py）。修改密码和登录
 # 共用这两个 scope：登录的账号维度拿归一化用户名当标识，修改密码拿账号 id，

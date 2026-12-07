@@ -26,7 +26,7 @@ ACTION_LOGIN = "login"
 ACTION_ADMIN_LOGIN = "admin_login"
 
 _SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
-_DETAIL = "人机验证未通过，请确认后重试"
+_DETAIL = "人机验证未通过，请完成验证后重试"
 # 令牌长度上限，挡住超大的正文（与 LoginRequest 的字段上限同值）。
 _MAX_TOKEN_LENGTH = 2048
 

@@ -20,7 +20,7 @@ from server.types import ProfileResponse, ProfileUpdate
 
 router = APIRouter()
 
-_NO_AVATAR = "没有头像"
+_NO_AVATAR = "当前账号未设置自定义头像"
 # 默认头像在前端的静态资源里：/avatar-default.svg。后端不复制一份，
 # 两份一样的图迟早会走偏。
 _DEFAULT_AVATAR_URL = "/avatar-default.svg"

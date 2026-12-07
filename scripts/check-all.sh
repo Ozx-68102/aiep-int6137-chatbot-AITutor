@@ -11,11 +11,11 @@ cd "$root"
 
 # 工具不在就明说去哪儿装，不硬跑。
 if ! command -v pnpm >/dev/null 2>&1; then
-  echo "check-all: 没找到 pnpm，装法见 docs/TECH.md 的「包管理」一节" >&2
+  echo "check-all: 未找到 pnpm，安装方法见 docs/TECH.md「包管理」一节" >&2
   exit 1
 fi
 if ! command -v uv >/dev/null 2>&1; then
-  echo "check-all: 没找到 uv，装法见 docs/TECH.md 的「后端」一节" >&2
+  echo "check-all: 未找到 uv，安装方法见 docs/TECH.md「后端」一节" >&2
   exit 1
 fi
 
@@ -23,8 +23,8 @@ fi
 fail() {
   {
     echo ""
-    echo "check-all: 失败在「$1」，上面的输出就是具体原因。"
-    echo "check-all: 修完后重新跑 bash scripts/check-all.sh，全部通过为止。"
+    echo "check-all: 检查未通过：$1（详见上方输出）。"
+    echo "check-all: 修复后请重新执行 bash scripts/check-all.sh 进行验证。"
   } >&2
   exit 1
 }

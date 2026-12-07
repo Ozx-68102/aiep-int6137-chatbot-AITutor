@@ -17,8 +17,8 @@ remote="${1:-${DEPLOY_REMOTE:-}}"
 target="${DEPLOY_TARGET:-/var/www/h2bot}"
 
 if [[ -z "$remote" ]]; then
-  echo "deploy-upload: 没给服务器地址" >&2
-  echo "deploy-upload: 用法 pnpm run deploy <用户@主机>，或设环境变量 DEPLOY_REMOTE" >&2
+  echo "deploy-upload: 未指定目标服务器地址" >&2
+  echo "deploy-upload: 用法：pnpm run deploy <用户@主机>，或设置环境变量 DEPLOY_REMOTE" >&2
   exit 2
 fi
 

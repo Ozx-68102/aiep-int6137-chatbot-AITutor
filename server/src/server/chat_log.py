@@ -114,7 +114,9 @@ def finish_round(session_id: UUID, turn_id: UUID, text: str, status: str) -> boo
     written = _write("finish_round", session_id, action)
     if written and matched == 0:
         logger.warning(
-            "这一轮在表里找不到，开始时可能就没写进去 %s %s", session_id, turn_id
+            "未找到待更新的轮次记录（可能初始写入未成功） session_id=%s turn_id=%s",
+            session_id,
+            turn_id,
         )
         return False
     return written
@@ -179,7 +181,7 @@ def fail_stuck_rounds() -> int:
             )
             return int(result.rowcount or 0)
     except SQLAlchemyError:
-        logger.warning("启动核对失败，卡住的 streaming 行保持原样", exc_info=True)
+        logger.warning("启动状态修正失败，残留的 streaming 记录未更新", exc_info=True)
         return 0
 
 
@@ -232,7 +234,12 @@ def has_turn(session_id: UUID, turn_id: UUID) -> bool:
             )
             return found is not None
     except SQLAlchemyError:
-        logger.warning("会话记录读不出来 %s %s", session_id, turn_id, exc_info=True)
+        logger.warning(
+            "查询轮次记录失败 session_id=%s turn_id=%s",
+            session_id,
+            turn_id,
+            exc_info=True,
+        )
         return False
 
 
@@ -345,7 +352,12 @@ def _write(
             action(session)
         return True
     except SQLAlchemyError:
-        logger.warning("会话记录写不进去 %s %s", operation, session_id, exc_info=True)
+        logger.warning(
+            "写入会话记录失败 operation=%s session_id=%s",
+            operation,
+            session_id,
+            exc_info=True,
+        )
         return False
 
 

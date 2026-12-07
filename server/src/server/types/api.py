@@ -55,7 +55,7 @@ class SessionPin(BaseModel):
             self.pinned_at = None
             return self
         if self.pinned_at is None:
-            raise ValueError("置顶需要 pinned_at")
+            raise ValueError("置顶会话时必须提供 pinned_at")
         return self
 
 

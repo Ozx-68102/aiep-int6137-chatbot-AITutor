@@ -37,9 +37,8 @@ fi
 
 {
   echo ""
-  echo "pre-commit: 检查未通过，本次提交已被拦下（文件没有被改动）。"
-  echo "pre-commit: 按上面的提示修完后，自己完整跑一遍：bash scripts/check-all.sh"
-  echo "pre-commit: 紧急情况可以 git commit --no-verify 跳过本钩子，"
-  echo "pre-commit: 但跳过的检查 CI 还是会跑，问题不会消失，后果自负。"
+  echo "pre-commit: 提交前检查未通过，提交已中止（工作区文件未被修改）。"
+  echo "pre-commit: 请根据上方输出修复后执行验证：bash scripts/check-all.sh"
+  echo "pre-commit: 如需临时跳过本地钩子可使用 git commit --no-verify（CI 仍会执行相同检查）。"
 } >&2
 exit 1

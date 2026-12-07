@@ -19,7 +19,7 @@ router = APIRouter()
 logger = logging.getLogger("server.routes.admin")
 
 # 控制台重置密码时报的「没有这个人」。
-_ADMIN_ACCOUNT_NOT_FOUND = "找不到这个账号"
+_ADMIN_ACCOUNT_NOT_FOUND = "未找到指定账号"
 
 # 服务器端不对控制台（/api/admin/*）强制执行 must_change_password。
 # 维护者已决定（2026-11-06）：这是永久决定，控制台这边不做强制改密；

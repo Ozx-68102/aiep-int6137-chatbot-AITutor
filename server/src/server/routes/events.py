@@ -36,7 +36,7 @@ _HEARTBEAT_SECONDS = 15.0
 _MESSAGES: dict[str, str] = {
     pushbus.REASON_EXPIRED: "会话已过期，请重新登录",
     pushbus.REASON_PASSWORD_CHANGED: "密码已修改，所有设备已退出登录，请重新登录",
-    pushbus.REASON_ADMIN_RESET: "管理员重置了你的密码，请重新登录",
+    pushbus.REASON_ADMIN_RESET: "密码已被管理员重置，请重新登录",
 }
 _FALLBACK_MESSAGE = "登录状态已失效，请重新登录"
 

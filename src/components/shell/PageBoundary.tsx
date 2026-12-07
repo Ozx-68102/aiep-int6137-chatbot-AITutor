@@ -17,7 +17,7 @@ export class PageBoundary extends Component<{children: ReactNode}, PageBoundaryS
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
-    console.error('page render failed', error, errorInfo);
+    console.error('[frontend] 页面渲染异常：', error, errorInfo);
   }
 
   render(): ReactNode {

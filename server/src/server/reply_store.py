@@ -72,7 +72,7 @@ async def claim_round(chat_id: UUID, turn_id: str, question: str) -> bool:
         )
     except RedisError:
         logger.warning(
-            "Redis 没法原子抢占 %s 的轮次，按抢到放行",
+            "Redis 原子抢占轮次失败 chat_id=%s，降级放行",
             chat_id,
             exc_info=True,
         )
@@ -104,7 +104,7 @@ async def claim_round(chat_id: UUID, turn_id: str, question: str) -> bool:
             # 确认不了是不是残留，就按真有一轮在写处理、拒掉本次请求：
             # 宁可多一次 409，不能同一场会话开出两轮。
             logger.warning(
-                "Redis 没法核实 %s 的在写状态是不是残留，按真有一轮在写处理",
+                "Redis 核验轮次占用状态失败 chat_id=%s，按会话占用中处理",
                 chat_id,
                 exc_info=True,
             )
@@ -121,7 +121,7 @@ async def claim_round(chat_id: UUID, turn_id: str, question: str) -> bool:
             await get_redis().delete(_text_key(chat_id))
         except RedisError:
             logger.warning(
-                "Redis 删除 %s 的残留半截文字失败，这一轮照常进行",
+                "Redis 清理残留回复缓存失败 chat_id=%s，本轮继续执行",
                 chat_id,
                 exc_info=True,
             )
@@ -170,13 +170,13 @@ async def probe_set_get_support() -> None:
         await client.delete(_PROBE_KEY)
     except ResponseError:
         logger.error(
-            "Redis 版本低于 6.2，SET … GET 不可用，"
-            "单轮占用守卫会静默失效，必须升级 Redis"
+            "Redis 版本低于 6.2，不支持 SET ... GET，"
+            "单会话并发互斥检查将失效，请升级 Redis"
         )
     except RedisError:
-        logger.warning("Redis 不通，探测不了 SET … GET 是否可用", exc_info=True)
+        logger.warning("Redis 连接失败，无法探测 SET ... GET 支持情况", exc_info=True)
     else:
-        logger.info("SET … GET 可用，单轮占用守卫正常")
+        logger.info("Redis SET ... GET 可用，单会话并发互斥检查就绪")
 
 
 async def discard_reply(chat_id: UUID) -> None:
@@ -258,7 +258,9 @@ async def round_in_flight(chat_id: UUID) -> bool:
     try:
         return (await read_partial(chat_id)).status == STREAMING
     except RedisError:
-        logger.warning("Redis 读不到 %s 的状态，按没有在写处理", chat_id, exc_info=True)
+        logger.warning(
+            "读取 Redis 轮次状态失败 chat_id=%s，降级按空闲处理", chat_id, exc_info=True
+        )
         return False
 
 
@@ -284,7 +286,9 @@ async def stop_requested(chat_id: UUID, turn_id: str) -> bool:
         value = await get_redis().get(_stop_key(chat_id))
     except RedisError:
         logger.warning(
-            "Redis 读不到 %s 的停止标记，按没有停处理", chat_id, exc_info=True
+            "读取 Redis 停止标记失败 chat_id=%s，降级按未停止处理",
+            chat_id,
+            exc_info=True,
         )
         return False
 
@@ -296,7 +300,11 @@ async def current_turn_id(chat_id: UUID) -> str:
     try:
         return (await read_partial(chat_id)).turn_id or ""
     except RedisError:
-        logger.warning("Redis 读不到 %s 的轮次编号，按没有处理", chat_id, exc_info=True)
+        logger.warning(
+            "读取 Redis 轮次编号失败 chat_id=%s，按无活跃轮次处理",
+            chat_id,
+            exc_info=True,
+        )
         return ""
 
 

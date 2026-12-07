@@ -22,7 +22,7 @@ export function reportChartIssue(key: string, reason: string, error?: unknown): 
     return;
   }
   reported.add(id);
-  const line = `[frontend] echarts 图表没能显示：${reason}`;
+  const line = `[frontend] ECharts 图表渲染失败：${reason}`;
   const print = CHART_DEBUG ? console.error : console.warn;
   if (error === undefined) {
     print(line);

@@ -24,7 +24,7 @@ _PAGE_SIZE = 100
 async def main() -> None:
     fastgpt = open_fastgpt(load_settings())
     if fastgpt is None:
-        print("FastGPT 配置为空，无法复制")
+        print("FastGPT 配置缺失，无法执行历史记录回填")
         return
 
     try:
@@ -36,16 +36,16 @@ async def main() -> None:
             # 报错停下，不能当成「没有记录」继续往下复制。
             existing = chat_log.read_messages(session_id)
             if existing:
-                print(f"{session_id}: 已经有 {len(existing)} 条，跳过")
+                print(f"{session_id}: 已存在 {len(existing)} 条本地记录，跳过")
                 continue
             records = await _records(session_id, fastgpt)
             if records is None:
                 # 失败原因 _records 已经打印过了。
                 continue
             if not chat_log.backfill(session_id, chat_log.rounds_from_records(records)):
-                print(f"{session_id}: 写库失败，这一场没有复制成功")
+                print(f"{session_id}: 写入数据库失败，未完成回填")
                 continue
-            print(f"{session_id}: 复制了 {len(records)} 条")
+            print(f"{session_id}: 已回填 {len(records)} 条记录")
     finally:
         await fastgpt.aclose()
 
@@ -58,7 +58,7 @@ async def _records(session_id: UUID, fastgpt: FastGPT) -> list | None:
             page = await fastgpt.records(session_id, offset, _PAGE_SIZE)
         except FastGPTError as exc:
             # 上游失败如实报出来（异常自带 step、状态码、响应开头）。
-            print(f"{session_id}: 读不到上游的记录：{exc}")
+            print(f"{session_id}: 获取上游历史记录失败：{exc}")
             return None
         records.extend(page.records)
         offset += _PAGE_SIZE

@@ -62,7 +62,7 @@ class FeedbackApiMixin:
                 json=payload,
             )
         except httpx2.HTTPError as exc:
-            logger.error("FastGPT 连不上 %s：%s", chat_id, exc)
+            logger.error("FastGPT 请求网络或超时异常 chat_id=%s：%s", chat_id, exc)
             raise FastGPTError("feedback") from None
         if response.status_code != 200:
             logger.error("FastGPT 反馈返回 %s", response.status_code)

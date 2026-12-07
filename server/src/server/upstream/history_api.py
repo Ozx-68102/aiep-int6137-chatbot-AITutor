@@ -46,7 +46,7 @@ class HistoryApiMixin:
                 },
             )
         except httpx2.HTTPError as exc:
-            logger.error("FastGPT 连不上 %s：%s", chat_id, exc)
+            logger.error("FastGPT 请求网络或超时异常 chat_id=%s：%s", chat_id, exc)
             raise FastGPTError("records") from None
         if response.status_code != 200:
             logger.error("FastGPT 返回 %s", response.status_code)
@@ -77,7 +77,7 @@ class HistoryApiMixin:
                 },
             )
         except httpx2.HTTPError as exc:
-            logger.error("FastGPT 连不上 %s：%s", chat_id, exc)
+            logger.error("FastGPT 请求网络或超时异常 chat_id=%s：%s", chat_id, exc)
             return False
         if response.status_code != 200:
             logger.error("FastGPT 删除记录返回 %s", response.status_code)
@@ -95,7 +95,7 @@ class HistoryApiMixin:
                 params={"appId": self._app_id, "chatId": str(chat_id)},
             )
         except httpx2.HTTPError as exc:
-            logger.error("FastGPT 连不上 %s：%s", chat_id, exc)
+            logger.error("FastGPT 请求网络或超时异常 chat_id=%s：%s", chat_id, exc)
             raise FastGPTError("delete_history") from None
         if response.status_code == 404:
             # 已经删过：当成功。上游这个接口对已删的会话是幂等的，

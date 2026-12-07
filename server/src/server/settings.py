@@ -43,7 +43,7 @@ def load_settings() -> Settings:
         names = "、".join(missing)
         logger.warning(
             "调试模式已开启，以下 FastGPT 配置为空：%s。"
-            "用到这些配置的请求会失败，进程继续运行。",
+            "依赖上述配置的接口请求将会失败，服务继续运行。",
             names,
         )
 

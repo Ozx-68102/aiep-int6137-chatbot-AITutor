@@ -59,7 +59,7 @@ async def wait_for_stop(session_id: UUID) -> None:
 async def _stop_upstream(session_id: UUID) -> None:
     fastgpt = upstream.optional_client()
     if fastgpt is None:
-        logger.warning("上游客户端没建起来 %s，这一轮停不了上游", session_id)
+        logger.warning("上游客户端未初始化 session_id=%s，无法发送停止请求", session_id)
         return
     try:
         stopped = await fastgpt.stop_chat(session_id)
@@ -67,7 +67,7 @@ async def _stop_upstream(session_id: UUID) -> None:
         logger.error("上游停止失败 %s：%s", session_id, exc, exc_info=True)
         return
     if not stopped:
-        logger.info("上游停止 %s：上游没回成功", session_id)
+        logger.info("上游停止请求未返回成功状态 session_id=%s", session_id)
         return
     # 停止接口写完标记就返回，上游要到下一个节点边界收手、写完这一轮
     # 的记录才放开生成锁。轮询到锁放开（或到上限）这个任务才算完成，
@@ -77,12 +77,14 @@ async def _stop_upstream(session_id: UUID) -> None:
     while await fastgpt.is_generating(session_id):
         if loop.time() - started >= UNLOCK_WAIT_SECONDS:
             logger.warning(
-                "上游停止 %s：%.0f 秒内没放开生成锁", session_id, UNLOCK_WAIT_SECONDS
+                "等待上游释放生成锁超时 session_id=%s（%.0f 秒）",
+                session_id,
+                UNLOCK_WAIT_SECONDS,
             )
             return
         await asyncio.sleep(UNLOCK_POLL_SECONDS)
     logger.info(
-        "上游停止 %s：生成锁已放开，等了 %d 毫秒",
+        "上游生成锁已释放 session_id=%s，等待耗时 %d ms",
         session_id,
         round((loop.time() - started) * 1000),
     )

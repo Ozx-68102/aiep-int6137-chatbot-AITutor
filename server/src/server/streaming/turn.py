@@ -42,7 +42,7 @@ async def relay_turn(
                 # 进度帧入队，sse_stream 那边的 wait_for 自然等不满 15 秒。
                 relay.progress += 1
                 outgoing = framing.progress_chunk(event)
-                logger.debug("发给页面进度帧 %s", outgoing.removesuffix("\n\n"))
+                logger.debug("下发 SSE 进度帧 %s", outgoing.removesuffix("\n\n"))
                 await relay.queue.put(outgoing)
                 continue
             if isinstance(event, str):
@@ -51,7 +51,7 @@ async def relay_turn(
                 await reply_store.append_chunk(chat_id, event)
                 relay.text += event
                 outgoing = framing.chunk(event)
-                logger.debug("发给页面 %s", outgoing.removesuffix("\n\n"))
+                logger.debug("下发 SSE 帧 %s", outgoing.removesuffix("\n\n"))
                 await relay.queue.put(outgoing)
                 relay.sent = True
                 continue
@@ -60,7 +60,7 @@ async def relay_turn(
             # 结局确定：done 帧说 completed。done 帧是即时判断，库是
             # 最终事实（见 sse_stream 的 docstring）。
             relay.done_status = COMPLETED
-            logger.debug("发给页面 %s", framing.DONE_FRAME)
+            logger.debug("下发 SSE 帧 %s", framing.DONE_FRAME)
             await relay.queue.put(framing.DONE_FRAME)
             relay.sent = True
             break
@@ -72,7 +72,7 @@ async def relay_turn(
     except asyncio.CancelledError:
         # 用户按了停止。状态在这里写：任务被中止时它确实还在写，
         # 页面轮询 /partial 时就能看到 aborted。
-        logger.info("这一轮被停止 %s", chat_id)
+        logger.info("轮次已中止 chat_id=%s", chat_id)
         relay.status = ABORTED
         relay.done_status = ABORTED
         relay.done_reason = "stop"
@@ -107,7 +107,10 @@ async def relay_turn(
                     # 会停在「还在写」，直到 600 秒后自然过期，这期间
                     # 新一轮请求都被 409 拒掉。先把取消记下来，收尾
                     # 照常走完，最后再抛出去（不吞取消的语义）。
-                    logger.info("写失败状态时又被取消 %s，继续收尾", chat_id)
+                    logger.info(
+                        "记录失败状态期间收到二次取消信号 chat_id=%s，继续完成收尾",
+                        chat_id,
+                    )
                     cleanup_cancel = exc
         finally:
             # 不能 await：任务被取消时再 await 会让取消丢失。
@@ -257,7 +260,7 @@ async def _upstream_answer(
     try:
         records = await history.session_records(chat_id, fastgpt, cached=False)
     except FastGPTError:
-        logger.warning("读不到上游记录，核对不了 %s", chat_id)
+        logger.warning("获取上游历史记录失败，跳过归档状态核对 chat_id=%s", chat_id)
         return None
     for record in records:
         if record.role == "assistant" and record.id == turn_id:

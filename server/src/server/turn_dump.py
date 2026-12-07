@@ -52,18 +52,18 @@ def main(argv: list[str]) -> int:
 
 def _dump_reply_store(session_id: UUID) -> None:
     """Redis 里的半截回复：正在写（或刚结束）那一轮的现场。"""
-    print(f"== Redis 半截回复（会话 {session_id}）==")
+    print(f"== Redis 进行中回复缓存（会话 {session_id}）==")
     try:
         # read_partial 换成了异步（redis.asyncio）。本工具是同步 CLI，
         # 进程里没有运行中的事件循环：asyncio.run 临时起一个把这次读取
         # 跑完，用完即弃，单例客户端绑在临时循环上没有副作用。
         partial = asyncio.run(read_partial(session_id))
     except RedisError as error:
-        print(f"Redis 读不到：{error}")
+        print(f"读取 Redis 失败：{error}")
         print()
         return
     if partial.status is None:
-        print("status: （没有：Redis 里没有这场会话的半截回复）")
+        print("status: （无：Redis 中无该会话的进行中回复缓存）")
     else:
         print(f"status: {partial.status}")
     print(f"turn_id: {partial.turn_id or '-'}")
@@ -79,10 +79,10 @@ def _dump_messages(session_id: UUID, turn_id: UUID | None) -> None:
     print(f"== 数据库 message 表（会话 {session_id}）==")
     rows = chat_log.read_messages(session_id)
     if not rows:
-        print("（没有记录：会话不存在、读数据库失败，或者这张表里还没写过）")
+        print("（无本地记录：会话不存在或尚未写入 message 表）")
         return
     if turn_id is not None:
-        print(f"要找的轮次：{turn_id}，匹配的行用 >> 标出")
+        print(f"目标轮次：{turn_id}（匹配行以 >> 标出）")
     matched = 0
     for row in rows:
         is_target = turn_id is not None and row.turn_id == str(turn_id)
@@ -95,7 +95,8 @@ def _dump_messages(session_id: UUID, turn_id: UUID | None) -> None:
         )
     if turn_id is not None and matched == 0:
         print(
-            ">> 注意：这一轮在 message 表里没有行（写进数据库失败过，或被重试删掉了）"
+            ">> 注意：message 表中未找到该轮次记录"
+            "（可能初始写入失败，或已在重试时被删除）"
         )
 
 

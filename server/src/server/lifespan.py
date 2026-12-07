@@ -27,7 +27,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # 同样会降级展示，这里把数据库一次清干净。
     stuck = await asyncio.to_thread(chat_log.fail_stuck_rounds)
     if stuck:
-        logger.info("启动核对：%d 行卡住的 streaming 已标为 failed", stuck)
+        logger.info("启动核对：已将 %d 条残留的 streaming 记录标记为 failed", stuck)
     # 崩溃窗口清理（启动核对的 Redis 这一侧）：进程上次运行留下的状态、
     # 轮次编号、半截文字、停止标记，自然过期要 redis_key_ttl_seconds
     # （现配置 600 秒），这期间 /partial 一直答「还在写」，页面会空等
@@ -40,9 +40,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # （比如连不通）只记一条警告、不阻止启动，键留给自然过期。
     try:
         removed = await reply_store.clear_leftover_round_keys()
-        logger.info("启动清理：清掉 Redis 里进程上次运行残留的 %d 个轮次键", removed)
+        logger.info("启动清理：已清除 Redis 中残留的 %d 个轮次键", removed)
     except RedisError:
-        logger.warning("启动清理：Redis 不通，残留轮次键留给自然过期", exc_info=True)
+        logger.warning(
+            "启动清理：Redis 连接失败，残留轮次键将依赖 TTL 自动过期", exc_info=True
+        )
     # 单轮占用检查依赖 SET … GET 这个写法（Redis 6.2 起才支持）：
     # 版本低的 Redis 会对它回语法错误，claim_round 会把它归进
     # 「Redis 不通就放行」的降级分支，单轮守卫静默失效。这里探测
@@ -75,6 +77,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 timeout=5.0,
             )
         except TimeoutError:
-            logger.warning("关停收尾：等在进行的写库/叫停任务超时，不再继续等")
+            logger.warning(
+                "服务关停：等待后台数据库写入与上游停止任务超时，继续执行关闭流程"
+            )
         # Redis 最后关：上面的写库和叫停还要用它。
         await close_redis()

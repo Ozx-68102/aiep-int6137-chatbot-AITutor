@@ -13,8 +13,8 @@ from server.upstream import ChatRecord, FastGPT, FastGPTError
 RECORDS_CACHE_SECONDS = 5.0
 RECORDS_PAGE_SIZE = 100
 records_cache: dict[UUID, tuple[float, list[ChatRecord]]] = {}
-_UPSTREAM_ERROR = "暂时问不到上游，请稍后重试"
-_BACKFILL_WRITE_ERROR = "暂时读不到记录，请稍后再试"
+_UPSTREAM_ERROR = "对话历史服务暂时不可用，请稍后重试"
+_BACKFILL_WRITE_ERROR = "暂时无法读取会话记录，请稍后重试"
 
 
 async def session_records(

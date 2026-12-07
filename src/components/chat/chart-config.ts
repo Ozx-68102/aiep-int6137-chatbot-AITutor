@@ -67,7 +67,7 @@ function scan(root: Json): string | null {
     const {value, depth} = item;
     if (typeof value === 'string') {
       if (FORBIDDEN_STRING.test(value)) {
-        return '配置里有指向外部资源的写法';
+        return '配置包含外部资源引用（image:// 或 path://）';
       }
       continue;
     }
@@ -89,7 +89,7 @@ function scan(root: Json): string | null {
     }
     for (const [key, child] of Object.entries(value)) {
       if (FORBIDDEN_KEYS.has(key)) {
-        return `配置里有不允许的字段 ${key}`;
+        return `配置包含禁用字段：${key}`;
       }
       stack.push({value: child, depth: depth + 1});
     }
@@ -117,10 +117,10 @@ function seriesTypeProblem(option: Record<string, unknown>): string | null {
         continue;
       }
       if (typeof entry.type !== 'string') {
-        return '图表类型不是字符串';
+        return 'series.type 字段不是字符串';
       }
       if (!ALLOWED_SERIES_TYPES.has(entry.type)) {
-        return `图表类型 ${entry.type.slice(0, 30)} 不在允许范围内`;
+        return `不支持的图表类型：${entry.type.slice(0, 30)}`;
       }
     }
   }
@@ -131,10 +131,10 @@ function seriesTypeProblem(option: Record<string, unknown>): string | null {
 export function parseChartConfig(source: string): ChartParseResult {
   const text = source.trim();
   if (text === '') {
-    return {ok: false, reason: '围栏是空的'};
+    return {ok: false, reason: '图表配置代码块为空'};
   }
   if (text.length > MAX_CHART_CHARS) {
-    return {ok: false, reason: `配置有 ${text.length} 个字符，超过上限 ${MAX_CHART_CHARS}`};
+    return {ok: false, reason: `配置长度（${text.length} 字符）超出上限 ${MAX_CHART_CHARS}`};
   }
   let parsed: unknown;
   try {
@@ -144,7 +144,7 @@ export function parseChartConfig(source: string): ChartParseResult {
     return {ok: false, reason: '配置不是合法的 JSON'};
   }
   if (!isRecord(parsed)) {
-    return {ok: false, reason: '配置的最外层不是对象'};
+    return {ok: false, reason: '配置根节点不是 JSON 对象'};
   }
   const problem = scan(parsed as Json) ?? seriesTypeProblem(parsed);
   if (problem !== null) {

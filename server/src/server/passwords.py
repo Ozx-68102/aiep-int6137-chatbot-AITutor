@@ -111,11 +111,11 @@ def check_password_policy(
     # 打不出来也显示不了，多半是粘贴或输入法误触带进来的；前端输入框直接过滤掉，
     # 这里再拦一道，免得有人绕过页面直接调接口，存进一个自己都登不进来的密码。
     if any(ord(char) < 32 or ord(char) > 126 for char in password):
-        return "密码只能用英文键盘上的字符"
+        return "密码只能包含英文字母、数字和常见英文符号"
     if len(password) < effective_min or len(password) > _MAX_LENGTH:
-        return f"密码长度要在 {effective_min} 到 {_MAX_LENGTH} 之间"
+        return f"密码长度须为 {effective_min} 至 {_MAX_LENGTH} 个字符"
     if password.lower() in _WEAK_PASSWORDS:
-        return "这个密码太常见了，换一个"
+        return "该密码过于常见，请重新设置"
     if username != "" and username.lower() in password.lower():
         return "密码不能包含用户名"
     return None
