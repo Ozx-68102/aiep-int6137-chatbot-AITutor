@@ -76,11 +76,11 @@ SSE 帧协议与后端轮次状态见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROT
 
 ### 图片与文件上传暂存与预览
 
-聊天输入栏左侧与消息原地编辑框内均提供附件选择入口，并支持直接在文本框内按 `Ctrl+V` / `Cmd+V` 粘贴剪贴板截图（[attachment-rules.ts](../src/session/attachment-rules.ts)、[AttachmentStrip.tsx](../src/components/chat/AttachmentStrip.tsx)、[ImagePreviewModal.tsx](../src/components/chat/ImagePreviewModal.tsx)）：
+底部主提问框与消息原地编辑框均采用 daisyUI `.textarea` 外层容器包裹的一体式结构（待发附件条在框内上方展开，无边框多行文本框与右下角的回形针上传按钮、发送/停止按钮统一收拢在同一输入外框内），并支持直接在文本框内按 `Ctrl+V` / `Cmd+V` 粘贴剪贴板截图（[attachment-rules.ts](../src/session/attachment-rules.ts)、[AttachmentStrip.tsx](../src/components/chat/AttachmentStrip.tsx)、[ImagePreviewModal.tsx](../src/components/chat/ImagePreviewModal.tsx)）：
 
 - **按会话隔离的前端内存暂存**：选定或粘贴的文件在发送前仅保存在当前活跃会话（新建对话使用独立键 `__new__`）的内存字典中，不写入 `localStorage` 或 `sessionStorage`。切换会话或点击「创建新对话」时仅展示目标会话自身的待发列表，互不串用；刷新或关闭网页后暂存文件自然清空，删除会话或退出登录时同步释放本地 `URL.createObjectURL` 预览地址。
 - **发送时才触发建会话与上传**：选文件当下不提前请求服务端建空会话。点击发送（允许仅传附件不填文字，此时新建会话默认取首个附件文件名作为会话标题）时：若处于新建对话，先创建会话并将待发列表迁移至新会话键下，再逐个调用上传接口获取持久化元数据，最后携带 `attachmentIds` 发起 `POST /api/chat`；若上传中途失败，已输入的文字和待发附件保留在当前输入框中，错误原因展示在输入区分隔线上方的白底黑字警示框内，移除问题文件后即可继续发送。
-- **图片常显缩略图与点击预览、文档胶囊与悬停移除**：无论在输入区上方、编辑框上方还是已发送的用户提问气泡内，图片始终渲染低分辨率缩略图（待发阶段使用本地 `blob:` 地址，历史消息加载 `/api/attachments/{id}/thumbnail`），点击缩略图即通过 `Modal` 外壳打开高清原图预览弹窗；文档渲染为带文件图标、文件名与大小的文件胶囊，不支持点击预览。在待发区与消息编辑模式下，鼠标悬停在图片缩略图或文档胶囊上时右上角浮现 `×` 移除按钮（触屏无悬停设备常显可点），已发送的历史消息气泡不显示移除按钮。
+- **图片常显缩略图与点击预览、文档胶囊与悬停移除**：无论在主输入框内上方、编辑框内上方还是已发送的用户提问气泡内，图片始终渲染低分辨率缩略图（待发阶段使用本地 `blob:` 地址，历史消息加载 `/api/attachments/{id}/thumbnail`），点击缩略图即通过 `Modal` 外壳打开高清原图预览弹窗；文档渲染为带文件图标、文件名与大小的文件胶囊，不支持点击预览。在待发区与消息编辑模式下，鼠标悬停在图片缩略图或文档胶囊上时右上角浮现 `×` 移除按钮（触屏无悬停设备常显可点），已发送的历史消息气泡不显示移除按钮。
 - **粘贴剪贴板截图过滤**：监听文本框 `onPaste` 时，若剪贴板同时含有 `text/html` 与非空 `text/plain`（例如从网页或表格复制的一段富文本，浏览器附带了选区渲染图），保持原生文字粘贴行为而不误判为图片附件；纯截图或复制的本地文件则提取为待发附件，无文件名的截图自动按时间戳生成 `screenshot-YYYYMMDD-HHmmss.png` 文件名。
 
 ## 未发送内容缓存与按会话草稿

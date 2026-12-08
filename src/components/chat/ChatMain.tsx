@@ -444,13 +444,23 @@ export function ChatMain({
                     (editing.text.trim() !== '' || editingItems.length > 0) &&
                     !pending &&
                     !editing.submitting;
-                  // 消息编辑模式：将原气泡替换为带附件区的自适应多行编辑框，下方提供添加文件、取消与发送按钮；
-                  // 支持粘贴截图、Enter 提交、Shift+Enter 换行、Esc 取消编辑（见 docs/MESSAGE_ACTIONS.md）。
+                  // 消息编辑模式：将原气泡替换为一体式 .textarea 容器，框内上方为附件区、中部为无边框自适应编辑框、
+                  // 右下角收拢添加文件、取消与发送按钮；支持粘贴截图、Enter 提交、Shift+Enter 换行、Esc 取消编辑（见 docs/MESSAGE_ACTIONS.md）。
                   return (
                     <div key={message.id} className={classes.wrap}>
-                      <div className="w-full max-w-[600px]">
+                      <div
+                        className="textarea flex min-h-0 w-full max-w-[600px] flex-col gap-2 px-3 py-2"
+                        onClick={(event) => {
+                          if (
+                            event.target instanceof HTMLElement &&
+                            event.target.closest('button, input, textarea, [data-tip]') === null
+                          ) {
+                            editAreaRef.current?.focus();
+                          }
+                        }}
+                      >
                         {editingItems.length > 0 ? (
-                          <div className="mb-2.5">
+                          <div className="pt-0.5">
                             <AttachmentStrip
                               items={editingItems}
                               disabled={editing.submitting}
@@ -463,8 +473,8 @@ export function ChatMain({
                         <textarea
                           ref={editAreaRef}
                           autoFocus
-                          className="textarea w-full min-h-10 max-h-40 resize-none overflow-y-auto text-base"
-                          rows={2}
+                          className="min-h-8 max-h-40 w-full resize-none overflow-y-auto px-0.5 py-1 text-base leading-6"
+                          rows={1}
                           maxLength={8000}
                           value={editing.text}
                           disabled={editing.submitting}
@@ -493,64 +503,60 @@ export function ChatMain({
                             }
                           }}
                         />
-                        <div className="mt-2 flex items-center justify-between gap-2">
-                          <div>
-                            <input
-                              ref={editFileInputRef}
-                              type="file"
-                              multiple
-                              accept={ATTACHMENT_ACCEPT}
-                              className="hidden"
-                              tabIndex={-1}
-                              onChange={(event) => {
-                                const picked = event.target.files
-                                  ? Array.from(event.target.files)
-                                  : [];
-                                event.target.value = '';
-                                addFilesToEditing(picked);
-                              }}
-                            />
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-square btn-sm"
-                              aria-label={text.attachFile}
-                              title={text.attachFile}
-                              disabled={
-                                editing.submitting || editingItems.length >= MAX_TURN_ATTACHMENTS
-                              }
-                              onClick={() => {
-                                editFileInputRef.current?.click();
-                              }}
-                            >
-                              <Paperclip className="size-4" aria-hidden="true" />
-                            </button>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              disabled={editing.submitting}
-                              onClick={cancelEditing}
-                            >
-                              {text.cancel}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-sm"
-                              disabled={!canSubmitEdit}
-                              onClick={() => {
-                                void submitEdit();
-                              }}
-                            >
-                              {editing.submitting ? (
-                                <span
-                                  className="loading loading-spinner loading-xs"
-                                  aria-hidden="true"
-                                />
-                              ) : null}
-                              {text.send}
-                            </button>
-                          </div>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <input
+                            ref={editFileInputRef}
+                            type="file"
+                            multiple
+                            accept={ATTACHMENT_ACCEPT}
+                            className="hidden"
+                            tabIndex={-1}
+                            onChange={(event) => {
+                              const picked = event.target.files
+                                ? Array.from(event.target.files)
+                                : [];
+                              event.target.value = '';
+                              addFilesToEditing(picked);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-square btn-sm"
+                            aria-label={text.attachFile}
+                            title={text.attachFile}
+                            disabled={
+                              editing.submitting || editingItems.length >= MAX_TURN_ATTACHMENTS
+                            }
+                            onClick={() => {
+                              editFileInputRef.current?.click();
+                            }}
+                          >
+                            <Paperclip className="size-4" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={editing.submitting}
+                            onClick={cancelEditing}
+                          >
+                            {text.cancel}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={!canSubmitEdit}
+                            onClick={() => {
+                              void submitEdit();
+                            }}
+                          >
+                            {editing.submitting ? (
+                              <span
+                                className="loading loading-spinner loading-xs"
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                            {text.send}
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -657,20 +663,7 @@ export function ChatMain({
       {/* 底部输入栏：padding-bottom 取 max(1rem, env(safe-area-inset-bottom))，
           适配移动端底部安全区域（依赖 index.html 中 viewport meta 的 viewport-fit=cover）。 */}
       <div className="border-t border-stone-300 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
-        {draftFiles.length > 0 ? (
-          <div className="mb-2.5">
-            <AttachmentStrip
-              items={draftFiles.map((item) =>
-                displayFromDraft(item, () => onRemoveDraftFile(item.localId)),
-              )}
-              disabled={inputLocked || uploading}
-              removeLabel={text.removeAttachment}
-              previewLabel={text.previewImage}
-              onPreview={setPreviewTarget}
-            />
-          </div>
-        ) : null}
-        <form ref={formRef} className="flex items-end gap-2" onSubmit={onSubmit}>
+        <form ref={formRef} onSubmit={onSubmit}>
           <input
             ref={fileInputRef}
             type="file"
@@ -684,103 +677,130 @@ export function ChatMain({
               onAddFiles(picked);
             }}
           />
-          <button
-            type="button"
-            className="btn btn-ghost btn-square btn-sm shrink-0"
-            aria-label={text.attachFile}
-            title={text.attachFile}
-            disabled={inputLocked || uploading || draftFiles.length >= MAX_TURN_ATTACHMENTS}
-            onClick={() => {
-              fileInputRef.current?.click();
+          <div
+            className="textarea grid min-h-0 w-full grid-cols-[minmax(0,1fr)_auto] items-end gap-x-1.5 gap-y-2 px-2.5 py-1.5"
+            onClick={(event) => {
+              if (
+                event.target instanceof HTMLElement &&
+                event.target.closest('button, input, textarea, [data-tip]') === null
+              ) {
+                textareaRef.current?.focus();
+              }
             }}
           >
-            <Paperclip aria-hidden="true" />
-          </button>
-          <textarea
-            ref={textareaRef}
-            className="textarea min-h-10 max-h-40 min-w-0 flex-1 resize-none overflow-y-auto text-base"
-            rows={1}
-            maxLength={8000}
-            value={draft}
-            placeholder={text.placeholder}
-            aria-label={text.placeholder}
-            disabled={inputLocked}
-            onPaste={handleMainPaste}
-            onChange={(event) => onDraft(event.target.value)}
-            onKeyDown={(event) => {
-              // Enter 触发发送，Shift+Enter 换行；输入法组合输入期间（isComposing）按回车用于确认候选词，不触发发送。
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                if (pending) {
-                  // 回答生成期间按回车不发送，弹出等待当前回答结束的轻提示以明确反馈交互状态。
-                  onWaitHint();
-                  return;
+            {draftFiles.length > 0 ? (
+              <div className="col-span-2 pt-0.5">
+                <AttachmentStrip
+                  items={draftFiles.map((item) =>
+                    displayFromDraft(item, () => onRemoveDraftFile(item.localId)),
+                  )}
+                  disabled={inputLocked || uploading}
+                  removeLabel={text.removeAttachment}
+                  previewLabel={text.previewImage}
+                  onPreview={setPreviewTarget}
+                />
+              </div>
+            ) : null}
+            <textarea
+              ref={textareaRef}
+              className="min-h-8 max-h-40 min-w-0 w-full resize-none overflow-y-auto px-1 py-1 text-base leading-6"
+              rows={1}
+              maxLength={8000}
+              value={draft}
+              placeholder={text.placeholder}
+              aria-label={text.placeholder}
+              disabled={inputLocked}
+              onPaste={handleMainPaste}
+              onChange={(event) => onDraft(event.target.value)}
+              onKeyDown={(event) => {
+                // Enter 触发发送，Shift+Enter 换行；输入法组合输入期间（isComposing）按回车用于确认候选词，不触发发送。
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  if (pending) {
+                    // 回答生成期间按回车不发送，弹出等待当前回答结束的轻提示以明确反馈交互状态。
+                    onWaitHint();
+                    return;
+                  }
+                  formRef.current?.requestSubmit();
                 }
-                formRef.current?.requestSubmit();
-              }
-            }}
-          />
-          {submittingUpload ? (
-            <button
-              type="submit"
-              className="btn btn-square btn-sm shrink-0"
-              aria-label={text.uploadingFiles}
-              title={text.uploadingFiles}
-              disabled
-            >
-              <span className="loading loading-spinner loading-xs" aria-hidden="true" />
-            </button>
-          ) : pending ? (
-            !hasDraftInput ? (
+              }}
+            />
+            <div className="flex items-center gap-1">
               <button
                 type="button"
-                className="btn btn-ghost btn-square btn-sm shrink-0"
-                aria-label={text.stop}
-                title={text.stop}
-                onClick={onStop}
-              >
-                <CircleStop aria-hidden="true" />
-              </button>
-            ) : (
-              // 回答生成期间若输入框内已有草稿文本或待发附件，将停止按钮切换为禁用态发送按钮；清空后恢复为停止按钮。
-              // 原生 disabled 按钮不派发鼠标事件，因此将悬停提示（daisyUI tooltip）与点击事件绑定在外层 span 上，
-              // 并为内部按钮设置 pointer-events-none 以确保事件落到外层容器。
-              <span
-                className="tooltip tooltip-top shrink-0"
-                data-tip={text.waitForReply}
+                className="btn btn-ghost btn-square btn-sm"
+                aria-label={text.attachFile}
+                title={text.attachFile}
+                disabled={inputLocked || uploading || draftFiles.length >= MAX_TURN_ATTACHMENTS}
                 onClick={() => {
-                  // 触屏设备不支持鼠标悬停显示 tooltip，点击外层容器时通过轻提示展示等待提示；
-                  // 支持悬停的桌面设备已展示 tooltip，不再重复弹出。
-                  if (window.matchMedia('(hover: none)').matches) {
-                    onWaitHint();
-                  }
+                  fileInputRef.current?.click();
                 }}
               >
+                <Paperclip className="size-4" aria-hidden="true" />
+              </button>
+              {submittingUpload ? (
                 <button
                   type="submit"
-                  className="btn btn-square btn-sm pointer-events-none"
-                  aria-label={text.send}
+                  className="btn btn-square btn-sm"
+                  aria-label={text.uploadingFiles}
+                  title={text.uploadingFiles}
                   disabled
                 >
-                  <Send aria-hidden="true" />
+                  <span className="loading loading-spinner loading-xs" aria-hidden="true" />
                 </button>
-              </span>
-            )
-          ) : (
-            <button
-              type="submit"
-              className={
-                sendLocked || !hasDraftInput
-                  ? 'btn btn-square btn-sm shrink-0'
-                  : 'btn btn-primary btn-square btn-sm shrink-0'
-              }
-              aria-label={text.send}
-              title={text.send}
-              disabled={sendLocked || !hasDraftInput}
-            >
-              <Send aria-hidden="true" />
-            </button>
-          )}
+              ) : pending ? (
+                !hasDraftInput ? (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-square btn-sm"
+                    aria-label={text.stop}
+                    title={text.stop}
+                    onClick={onStop}
+                  >
+                    <CircleStop className="size-4" aria-hidden="true" />
+                  </button>
+                ) : (
+                  // 回答生成期间若输入框内已有草稿文本或待发附件，将停止按钮切换为禁用态发送按钮；清空后恢复为停止按钮。
+                  // 原生 disabled 按钮不派发鼠标事件，因此将悬停提示（daisyUI tooltip）与点击事件绑定在外层 span 上，
+                  // 并为内部按钮设置 pointer-events-none 以确保事件落到外层容器。
+                  <span
+                    className="tooltip tooltip-top tooltip-end flex"
+                    data-tip={text.waitForReply}
+                    onClick={() => {
+                      // 触屏设备不支持鼠标悬停显示 tooltip，点击外层容器时通过轻提示展示等待提示；
+                      // 支持悬停的桌面设备已展示 tooltip，不再重复弹出。
+                      if (window.matchMedia('(hover: none)').matches) {
+                        onWaitHint();
+                      }
+                    }}
+                  >
+                    <button
+                      type="submit"
+                      className="btn btn-square btn-sm pointer-events-none"
+                      aria-label={text.send}
+                      disabled
+                    >
+                      <Send className="size-4" aria-hidden="true" />
+                    </button>
+                  </span>
+                )
+              ) : (
+                <button
+                  type="submit"
+                  className={
+                    sendLocked || !hasDraftInput
+                      ? 'btn btn-square btn-sm'
+                      : 'btn btn-primary btn-square btn-sm'
+                  }
+                  aria-label={text.send}
+                  title={text.send}
+                  disabled={sendLocked || !hasDraftInput}
+                >
+                  <Send className="size-4" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
         </form>
       </div>
       <ImagePreviewModal
