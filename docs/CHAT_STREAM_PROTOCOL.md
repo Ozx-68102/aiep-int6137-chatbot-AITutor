@@ -16,9 +16,9 @@
 | `data: [DONE]` | 流正常结束标志，仅在正常完成路径的 `done` 帧之后发送；失败或已停止路径不发送此帧 |
 | 非 200 响应 + `{"detail": "中文错误提示"}` | 请求在建立流之前被拒绝（如 401、403、409、422），响应体为普通 JSON |
 
-结局帧对应后端的 `TurnDoneEvent`（[server/src/server/types/api.py](../server/src/server/types/api.py)）：`status` 取值为 `completed`（正常完成）、`aborted`（用户主动停止）或 `failed`（生成中途出错）；`reason` 在正常完成时为 `null`，其余情况取 `stop`（用户停止）、`upstream`（上游报错或超时）或 `internal`（本服务内部异常）；`bytes_sent` 为本轮已发送的回答正文字节数。
+结局帧对应后端的 `TurnDoneEvent`（[server/src/server/chat/models.py](../server/src/server/chat/models.py)，并由 `api/schemas.py` 重导出）：`status` 取值为 `completed`（正常完成）、`aborted`（用户主动停止）或 `failed`（生成中途出错）；`reason` 在正常完成时为 `null`，其余情况取 `stop`（用户停止）、`upstream`（上游报错或超时）或 `internal`（本服务内部异常）；`bytes_sent` 为本轮已发送的回答正文字节数。
 
-进度帧的 `name` 和 `status` 直接取自上游 `flowNodeStatus` 事件，不做多语言映射（2026-11-05 维护者确定：目标用户为香港小三学生，上游原有的繁体中文节点名可直接使用）。进度帧只写入当前 SSE 队列，不写入 Redis 进行中回复缓存，不计入 `bytes_sent`，也不影响「本轮是否已发出过正文」的判断（见 `streaming/turn.py` 的 `relay_turn`）。
+进度帧的 `name` 和 `status` 直接取自上游 `flowNodeStatus` 事件，不做多语言映射（2026-11-05 维护者确定：目标用户为香港小三学生，上游原有的繁体中文节点名可直接使用）。进度帧只写入当前 SSE 队列，不写入 Redis 进行中回复缓存，不计入 `bytes_sent`，也不影响「本轮是否已发出过正文」的判断（见 `chat/streaming/turn.py` 的 `relay_turn`）。
 
 ## done 帧是即时判断，数据库是最终事实
 
@@ -32,8 +32,8 @@
 
 ## 心跳与响应头
 
-- 流上连续 15 秒没有新帧发出时，后端自动写入一行 SSE 注释帧 `: ping`（`streaming/sse.py` 的 `HEARTBEAT_SECONDS`），防止反向代理切断空闲连接，并维持前端 60 秒空闲超时定时器的连接活跃判定。前端解析器只处理 `data:` 和 `event:` 行，会自动跳过注释帧。
-- SSE 响应统一附带 `Cache-Control: no-store` 和 `X-Accel-Buffering: no`（定义在 `streaming/framing.py` 的 `SSE_HEADERS`，`/api/events` 推送通道共用同一组响应头），禁止中间层缓存或缓冲响应体。
+- 流上连续 15 秒没有新帧发出时，后端自动写入一行 SSE 注释帧 `: ping`（`chat/streaming/sse.py` 的 `HEARTBEAT_SECONDS`），防止反向代理切断空闲连接，并维持前端 60 秒空闲超时定时器的连接活跃判定。前端解析器只处理 `data:` 和 `event:` 行，会自动跳过注释帧。
+- SSE 响应统一附带 `Cache-Control: no-store` 和 `X-Accel-Buffering: no`（定义在 `core/headers.py` 的 `SSE_HEADERS`，`/api/events` 推送通道共用同一组响应头），禁止中间层缓存或缓冲响应体。
 - `/api/chat` 在 Redis 完成本轮占用登记并启动后台流任务后，立即向浏览器返回 HTTP 响应头（本机实测约 0.013 秒），不阻塞等待上游第一个字节；若需等待上一轮的停止请求生效，该等待也放在后台流任务内部执行。连接建立后发生的上游错误统一通过流内的 `done` 帧（`status: failed`）返回。
 
 ## 上游整块返回答案
@@ -50,7 +50,7 @@
 
 前端每次发起提问都会生成一个 UUID 作为本轮编号（`turnId`）：随请求体传给后端，后端将其连同提问原文存入 Redis（`h2botapp-chat:{会话id}:turn`），并在请求 FastGPT 时作为 `responseChatItemId` 传给上游，上游将其存为本次 AI 回答记录的 `dataId`。这样前端消息列表、后端 Redis 与 `message` 表、上游历史记录三处共享同一个编号，刷新续传与重试删除均按该编号精确匹配。
 
-单轮问答在 Redis 中使用四个键（[server/src/server/reply_store.py](../server/src/server/reply_store.py)）：
+单轮问答在 Redis 中使用四个键（[server/src/server/chat/reply_store.py](../server/src/server/chat/reply_store.py)）：
 
 | 键名 | 用途 |
 |---|---|
@@ -128,34 +128,34 @@
 
 - 模型推理时的上下文仍由 FastGPT 按 `chatId` 自行截取最近 6 轮；前端页面渲染的消息列表直接查询本地 `message` 表（本机 PostgreSQL 单次查询实测中位耗时 0.30 毫秒）。即使上游历史被清空或上游暂时故障，用户仍能查看以往对话。若本地数据库自身不可用，接口直接返回 503，不把数据库故障伪装成空会话。
 - 数据库写入不放在流式转发循环内：一轮开始时在一个事务里插入提问和空回答两行（`begin_round`，初始状态 `streaming`）；流式传输期间仅写入 Redis；一轮结束时由独立后台任务 `settle_round` 在一个事务里把最终文本和结局状态写回这两行（`finish_round`），不受流任务取消的影响。
-- 在引入 `message` 表之前创建的旧会话，首次被打开时由 `history.backfill_session` 从上游拉取一次历史并写入本地表，后续读取均直接访问本地表；也可在 `server/` 下手动运行 `uv run python -m server.db.backfill` 批量补录从未重新打开过的旧会话。回填的旧消息没有 `turn_id`，前端在续传定位和隐藏点赞点踩按钮时均已做兼容处理。
+- 在引入 `message` 表之前创建的旧会话，首次被打开时由 `history.backfill_session` 从上游拉取一次历史并写入本地表，后续读取均直接访问本地表；也可在 `server/` 下手动运行 `uv run python -m server.chat.backfill` 批量补录从未重新打开过的旧会话。回填的旧消息没有 `turn_id`，前端在续传定位和隐藏点赞点踩按钮时均已做兼容处理。
 
 ## 异常中断遗留的 streaming 行处理
 
 如果服务进程在一轮生成途中崩溃或被强制终止，`message` 表里会留下 `status = 'streaming'` 的行。系统在读取和启动两个时机清理：
 
 - 查询消息列表时（`history.merge_current_turn`），若表中某行状态为 `streaming`，但 Redis 中无对应的进行中轮次，接口在返回给前端的数据中将其标记为 `failed`，前端随即显示「消息生成失败」与重试按钮，避免界面持续停留在等待思考气泡状态。
-- 服务启动时（`lifespan.py`），在单进程部署前提下不存在正在运行的轮次。启动流程会执行 `chat_log.fail_stuck_rounds` 将表中残留的所有 `streaming` 行批量更新为 `failed`，同时调用 `reply_store.clear_leftover_round_keys`（扫描 `h2botapp-chat:` 下 `:status`、`:text`、`:turn`、`:stop` 四类键并删除，清理失败时仅记录警告日志且不阻塞启动），避免进程重启后 600 秒内 `/partial` 仍误报 200。
+- 服务启动时（`lifespan.py`），在单进程部署前提下不存在正在运行的轮次。启动流程会执行 `chat.messages.fail_stuck_rounds` 将表中残留的所有 `streaming` 行批量更新为 `failed`，同时调用 `reply_store.clear_leftover_round_keys`（扫描 `h2botapp-chat:` 下 `:status`、`:text`、`:turn`、`:stop` 四类键并删除，清理失败时仅记录警告日志且不阻塞启动），避免进程重启后 600 秒内 `/partial` 仍误报 200。
 
 `:status`、`:turn`、`:text` 三个 Redis 键的过期时间均为 `REDIS_KEY_TTL_SECONDS`（默认 600 秒），每次追加正文块（`append_chunk`）和结束标记（`mark_finished`）时都会刷新 TTL；`:stop` 键固定 60 秒过期。上游实测最长单轮静默约 23 秒，远小于 600 秒；极端情况下若一轮静默超过 600 秒导致 Redis 键提前过期，并发限制和同编号幂等会失效，同编号重发将走 `begin_round` 清理旧行后重新生成。
 
 ## 状态词表
 
-[server/src/server/turn_status.py](../server/src/server/turn_status.py) 统一定义 `streaming`、`completed`、`failed`、`aborted` 四个状态常量，供数据库 `message.status`、`turn_summary` 日志行以及 SSE `done` 帧共用。
+[server/src/server/chat/status.py](../server/src/server/chat/status.py) 统一定义 `streaming`、`completed`、`failed`、`aborted` 四个状态常量，供数据库 `message.status`、`turn_summary` 日志行以及 SSE `done` 帧共用。
 
-唯一的历史兼容映射在 `reply_store.py` 内部：Redis `:status` 键在线上把正常完成存为字符串 `"finished"`，`reply_store` 在读写边界处将其与 `completed` 互转，模块外部不再出现 `"finished"`。
+唯一的历史兼容映射在 `chat/reply_store.py` 内部：Redis `:status` 键在线上把正常完成存为字符串 `"finished"`，`reply_store` 在读写边界处将其与 `completed` 互转，模块外部不再出现 `"finished"`。
 
 ## 降级与超时
 
 - 进行中回复缓存属于可降级能力，Redis 读写报错时 `reply_store._tolerate` 只记录警告日志，不中断对话流，前端状态检查检测到后会在输入区上方显示服务降级提示。Redis 客户端采用异步 `redis.asyncio`，连接与读写超时均设为 2 秒且关闭自动重试，单次慢请求只挂起当前协程，不会阻塞整个事件循环。
 - `GET /api/status` 返回 `{"database": "ok"|"unavailable", "reply_store": "ok"|"unavailable"}`，无需登录，携带 `login` cookie 也不会触发令牌续期。前端每 30 秒轮询一次，并在标签页切回前台或网络恢复时主动探测。
-- `history.py` 中的进程内缓存 `records_cache`（有效期 5 秒）目前仅在旧会话首次打开触发 `backfill_session` 时可能命中；常规 `GET /api/sessions/{id}/messages` 直接查询本地数据库，不经过该缓存。重试删除上游记录后仍会调用 `records_cache.pop` 清除对应缓存项。
-- 旧会话首次回填和提交点赞点踩反馈在遇到上游报错时统一返回 HTTP 502。删除会话（`routes/sessions.py` 的 `delete_session`）是例外，采用「先删除本地数据库记录、再删除上游历史」的顺序，上游删除失败时仅记录警告日志并仍向前端返回 204，避免本地已删除的会话在界面上提示删除失败。
+- `chat/history.py` 中的进程内缓存 `records_cache`（有效期 5 秒）目前仅在旧会话首次打开触发 `backfill_session` 时可能命中；常规 `GET /api/sessions/{id}/messages` 直接查询本地数据库，不经过该缓存。重试删除上游记录后仍会调用 `records_cache.pop` 清除对应缓存项。
+- 旧会话首次回填和提交点赞点踩反馈在遇到上游报错时统一返回 HTTP 502。删除会话（`api/sessions.py` 的 `delete_session`）是例外，采用「先删除本地数据库记录、再删除上游历史」的顺序，上游删除失败时仅记录警告日志并仍向前端返回 204，避免本地已删除的会话在界面上提示删除失败。
 - 请求上游 FastGPT 时（[server/src/server/upstream/client.py](../server/src/server/upstream/client.py)），TCP 连接超时设为 10 秒，读取超时默认 30 秒（可通过 `.env` 的 `FASTGPT_READ_TIMEOUT_SECONDS` 调整，同时约束首个字节等待和相邻两块数据之间的最大间隔）。
 
 ## 单进程前提
 
-运行中流任务表（`streaming/registry.py` 的 `running`、`settle_tasks`）、停止任务等待表（`streaming/stopping.py` 的 `stop_tasks`、`pending_stops`）以及登录态推送总线（`pushbus.py`）全部保存在单进程内存中；启动时的残留 `streaming` 行与 Redis 轮次键清理、每 600 秒一次的过期令牌清扫也都按单进程无锁运行设计。因此生产启动 uvicorn 时不能添加 `--workers` 多进程参数（见 [server/AGENTS.md](../server/AGENTS.md)「边界」）。
+运行中流任务表（`chat/streaming/registry.py` 的 `running`、`settle_tasks`）、停止任务等待表（`chat/streaming/stopping.py` 的 `stop_tasks`、`pending_stops`）以及登录态推送总线（`auth/pushbus.py`）全部保存在单进程内存中；启动时的残留 `streaming` 行与 Redis 轮次键清理、每 600 秒一次的过期令牌清扫也都按单进程无锁运行设计。因此生产启动 uvicorn 时不能添加 `--workers` 多进程参数（见 [server/AGENTS.md](../server/AGENTS.md)「边界」）。
 
 ## 设计要点
 

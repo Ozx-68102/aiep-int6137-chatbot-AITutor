@@ -61,7 +61,7 @@ curl -sL https://raw.githubusercontent.com/labring/FastGPT/v4.17.4/<路径>
 ## 对接的上游接口
 
 - 对话生成调用 `POST {访问地址}/v2/chat/completions`（v2 接口）。v1 与 v2 的请求和响应结构基本一致，区别在于工作流的停止判定机制：v2 检查 Redis 中的停止标记，v1 仅检测客户端连接是否断开。`stream: true` 时，上游以 HTTP 200 响应并在流内发送一帧 `event: error` 报告业务错误，不会返回非 200 状态码。
-- 停止上游生成需额外调用 `POST {访问地址}/v2/chat/stop`，请求体为 `{appId, chatId}`。在 v2 接口下，仅断开客户端连接无法中止上游工作流（实测若不调用停止接口，上游会继续生成完整回答）。v4.17.4 的停止接口在写入停止标记后立即返回，不等待工作流结束；同时每场会话设有生成锁，在锁释放前发起下一轮请求会被上游以 `chatIsGenerating` 拒绝，因此调用停止接口后需通过 `POST {访问地址}/core/chat/history/getHistoryStatus` 轮询等待生成锁释放（`server/src/server/streaming/stopping.py`）。
+- 停止上游生成需额外调用 `POST {访问地址}/v2/chat/stop`，请求体为 `{appId, chatId}`。在 v2 接口下，仅断开客户端连接无法中止上游工作流（实测若不调用停止接口，上游会继续生成完整回答）。v4.17.4 的停止接口在写入停止标记后立即返回，不等待工作流结束；同时每场会话设有生成锁，在锁释放前发起下一轮请求会被上游以 `chatIsGenerating` 拒绝，因此调用停止接口后需通过 `POST {访问地址}/core/chat/history/getHistoryStatus` 轮询等待生成锁释放（`server/src/server/chat/streaming/stopping.py`）。
 - 重试或编辑重发时删除上游旧轮次调用 `DELETE {访问地址}/core/chat/record/delete`（参数置于 JSON 请求体）。v4.14.5 中的 `core/chat/item/delete` 已移除。
 - 接口依据与实测记录见 [docs/FASTGPT_API.md](../docs/FASTGPT_API.md)。
 
@@ -72,11 +72,11 @@ curl -sL https://raw.githubusercontent.com/labring/FastGPT/v4.17.4/<路径>
 - 依赖优先于手写：Python 这边一样，PyPI 上成熟的库能做的事，直接提出来让维护者 `uv add`，不要因为 agent 自己装不了依赖就手写一份替代实现凑合。装不装由维护者定，该说的必须说。
 - Python 版本锁在 3.13（`.python-version` 和 `pyproject.toml` 的 `requires-python`），不要改。
 - FastGPT 的地址、应用 id、变量名、登录方式和接口路径都不臆造，缺了就问。
-- 密钥只放仓库根目录 `.env`（已忽略），由 `server/src/server/settings.py` 读取。不写进代码，也不写进日志。
+- 密钥只放仓库根目录 `.env`（已忽略），由 `server/src/server/core/config.py` 读取。不写进代码，也不写进日志。
 - 日志在仓库根目录的 `logs/server.log`，超过 5MB 会轮转归档。里面写着用户提问和 FastGPT 的上游原文，不要贴进提交说明、文档或 issue。
 - 新增的 Redis 键空间必须统一使用 `h2botapp-chat:` 前缀：应用连接的 Redis 用户 `h2bot_app` 的 ACL 仅放行该前缀，使用其他前缀会触发 `NoPermissionError`；且按照「Redis 不可用时降级放行」的容错逻辑，该错误不会直接抛出，对应功能会静默失效。如需新增其他前缀，须先请维护者更新 ACL。实测记录见 [docs/FINDINGS.md](../docs/FINDINGS.md) 2026-11-02 条目。
 - 后端只能以单 worker 模式运行，不要添加 `--workers` 参数：中止单轮问答依赖在当前进程内查找并取消对应的后台任务，服务启动时的残留状态清理、过期令牌清扫以及 `/api/events` 进程内推送总线也均按单进程设计。开启多 worker 时，停止请求很可能被分发到其他进程，因找不到任务而直接返回成功，导致用户点击停止后上游回答仍在继续生成。遇到容量瓶颈时应优先精简数据库查询与提升服务器规格。详见 [docs/CHAT_STREAM_PROTOCOL.md](../docs/CHAT_STREAM_PROTOCOL.md)「单进程前提」一节。
-- 配置模型和接口模型在 `server/src/server/types`。
+- 环境配置模型在 `server/src/server/core/config.py`，HTTP 接口请求与响应模型统一汇总在 `server/src/server/api/schemas.py`。
 
 ## 登录状态
 

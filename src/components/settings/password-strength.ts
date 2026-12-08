@@ -22,7 +22,7 @@ export type StrengthScore = 0 | 1 | 2 | 3;
 
 /**
  * 弱口令拒绝名单：命中项在强度评估中直接判为最低档，并在表单提交前由客户端前置校验拦截。
- * 词表需与 server/src/server/passwords.py 中的 _WEAK_PASSWORDS 保持同步。
+ * 词表需与 server/src/server/auth/passwords.py 中的 _WEAK_PASSWORDS 保持同步。
  */
 const WEAK_PASSWORDS: ReadonlySet<string> = new Set([
   '123456',

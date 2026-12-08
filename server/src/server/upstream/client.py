@@ -9,9 +9,8 @@ import logging
 import httpx2
 from fastapi import HTTPException, status
 
-from server.errors import SERVER_ERROR
-from server.settings import load_settings
-from server.types import Settings, empty_fastgpt_fields
+from server.core.config import Settings, empty_fastgpt_fields, load_settings
+from server.core.errors import SERVER_ERROR
 from server.upstream.chat_api import ChatApiMixin
 from server.upstream.feedback_api import FeedbackApiMixin
 from server.upstream.file_api import FileApiMixin

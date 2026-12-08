@@ -2,7 +2,7 @@
 
 后端日志的格式、单轮问答摘要字段、`DEBUG` 开关的记录范围及命令行排查工具说明。
 
-日志配置代码在 [server/src/server/log.py](../server/src/server/log.py)，轮次对比工具在 [server/src/server/turn_dump.py](../server/src/server/turn_dump.py)。环境变量与日志文件位置见 [TECH.md](TECH.md) 和 [server/AGENTS.md](../server/AGENTS.md)。
+日志配置代码在 [server/src/server/core/logging.py](../server/src/server/core/logging.py)，轮次对比工具在 [server/src/server/chat/dump.py](../server/src/server/chat/dump.py)。环境变量与日志文件位置见 [TECH.md](TECH.md) 和 [server/AGENTS.md](../server/AGENTS.md)。
 
 ## 日志格式与轮次上下文
 
@@ -27,7 +27,7 @@ turn_summary turn_id=… chat_id=… account_id=… outcome=… duration_ms=… 
 | 字段 | 含义 |
 |---|---|
 | `turn_id` / `chat_id` / `account_id` | 轮次编号、会话 id、账号 id（未取到账号时为 `-`） |
-| `outcome` | 写入数据库的最终状态：`completed`、`failed` 或 `aborted`（定义在 [turn_status.py](../server/src/server/turn_status.py)） |
+| `outcome` | 写入数据库的最终状态：`completed`、`failed` 或 `aborted`（定义在 [chat/status.py](../server/src/server/chat/status.py)） |
 | `duration_ms` | 从请求进入到本轮结算完成的耗时（毫秒） |
 | `first_byte_ms` | 从开始到收到首个正文内容帧的耗时（毫秒）；未收到任何正文帧时为 `-` |
 | `bytes_sent` | 发给前端的正文字节数（不含进度帧） |
@@ -44,7 +44,7 @@ turn_summary turn_id=… chat_id=… account_id=… outcome=… duration_ms=… 
 
 默认 `INFO` 级别下，日志只记录请求和响应的元数据，例如 `对话请求 chat_id=… turn_id=… retry_of=… message_len=…`、`FastGPT 请求 chat_id=… turn_id=… message_len=…`、上游 HTTP 状态码以及每轮的 `turn_summary`。
 
-只有把 `.env` 中的 `DEBUG` 设为 `1`（`settings.debug == 1` 时将 `server` 日志级别切换为 `DEBUG`，见 [server/src/server/settings.py](../server/src/server/settings.py)），才会输出以下全文日志：
+只有把 `.env` 中的 `DEBUG` 设为 `1`（`settings.debug == 1` 时将 `server` 日志级别切换为 `DEBUG`，见 [server/src/server/core/config.py](../server/src/server/core/config.py)），才会输出以下全文日志：
 
 - 前端发来的对话请求体全文（`logger.debug("对话请求全文 …")`）；
 - 发给 FastGPT 的请求体全文；
@@ -59,14 +59,14 @@ turn_summary turn_id=… chat_id=… account_id=… outcome=… duration_ms=… 
 
 上游流内的 `event: error` 帧不受 `DEBUG` 开关影响，始终会记录一行 `FastGPT 流内错误 {...}`（载荷截断至 500 字符）。排查 HTTP 响应状态码为 200 但 `outcome=failed` 的轮次时，可优先检索该日志行：`chatIsGenerating` 表示上游该会话上一轮尚未释放生成锁，`Chat dataId already exists` 表示本轮编号在上游历史记录中已存在（含已软删除的记录）。
 
-日常 `INFO` 级别不含提问和回答正文。无论开启哪种级别，`logs/server.log` 以及下方 `turn_dump` 输出的文本预览都不得粘贴到提交说明、文档或公开 issue 中（见 [AGENTS.md](../AGENTS.md) 与 [server/AGENTS.md](../server/AGENTS.md)）。
+日常 `INFO` 级别不含提问和回答正文。无论开启哪种级别，`logs/server.log` 以及下方 `server.chat.dump` 输出的文本预览都不得粘贴到提交说明、文档或公开 issue 中（见 [AGENTS.md](../AGENTS.md) 与 [server/AGENTS.md](../server/AGENTS.md)）。
 
-## 排查工具：turn_dump
+## 排查工具：server.chat.dump
 
 当某一轮长时间停留在生成中状态、页面报出异常失败，或怀疑 Redis 缓存与 PostgreSQL 表里的记录不一致时，可在 `server/` 目录下运行只读排查脚本：
 
 ```bash
-uv run python -m server.turn_dump <session_id> [turn_id]
+uv run python -m server.chat.dump <session_id> [turn_id]
 ```
 
 - `session_id` 为会话 id（即对话请求中的 `chat_id`）；`turn_id` 为可选参数，传入后会在 `message` 表输出列表中以 `>>` 标记属于该轮的记录行，若表中未找到该轮记录（例如数据库写入失败或已被重试删除）也会输出提示。
@@ -85,4 +85,4 @@ grep "<轮次编号>" logs/server.log
 
 ## 日志轮转现状
 
-`logs/server.log` 超过 5 MB 时会自动轮转归档（`log.py` 的 `_SizeLogFile`，归档文件命名为 `server-<时间戳>.log`）。程序不自动删除旧归档，归档留存与清理由部署机器的运维人员处理；每次轮转后程序会统计归档文件数量和总体积，一旦超过阈值（默认 20 个文件或 500 MB，由 `log.py` 顶部常量控制），就在日志中输出一行 `WARNING` 提醒人工清理。
+`logs/server.log` 超过 5 MB 时会自动轮转归档（`core/logging.py` 的 `_SizeLogFile`，归档文件命名为 `server-<时间戳>.log`）。程序不自动删除旧归档，归档留存与清理由部署机器的运维人员处理；每次轮转后程序会统计归档文件数量和总体积，一旦超过阈值（默认 20 个文件或 500 MB，由 `core/logging.py` 顶部常量控制），就在日志中输出一行 `WARNING` 提醒人工清理。

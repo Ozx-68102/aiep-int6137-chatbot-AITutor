@@ -26,7 +26,7 @@
 - 聊天流协议与轮次生命周期（四种帧、停止、重试、刷新续传、`message` 表）：[docs/CHAT_STREAM_PROTOCOL.md](docs/CHAT_STREAM_PROTOCOL.md)
 - 登录态、令牌与限流（cookie、令牌清扫、401 原因、防暴力破解、人机验证）：[docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md](docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md)
 - 账号、密码规则、控制台与头像：[docs/ACCOUNT_MANAGEMENT.md](docs/ACCOUNT_MANAGEMENT.md)
-- 轮次日志与排查（`turn_summary`、`DEBUG` 开关、`turn_dump`）：[docs/TURN_LOGGING_AND_DIAGNOSTICS.md](docs/TURN_LOGGING_AND_DIAGNOSTICS.md)
+- 轮次日志与排查（`turn_summary`、`DEBUG` 开关、`server.chat.dump`）：[docs/TURN_LOGGING_AND_DIAGNOSTICS.md](docs/TURN_LOGGING_AND_DIAGNOSTICS.md)
 - 聊天页面行为（滚动、等待气泡、打字机播放、轮询、错误边界、会话过期时的原页保留状态）：[docs/CHAT_PAGE_BEHAVIOR.md](docs/CHAT_PAGE_BEHAVIOR.md)
 - 气泡下方的提示、重试、编辑重发、复制与点赞点踩：[docs/MESSAGE_ACTIONS.md](docs/MESSAGE_ACTIONS.md)
 - 界面上的提示（警示框、气泡脚注、表单错误行、Toast）放在哪里、什么颜色：[docs/UI_WARNINGS.md](docs/UI_WARNINGS.md)

@@ -18,7 +18,7 @@ from server.upstream.parsing import (
     UploadFailureReason,
     is_authorized_chat_file_key,
 )
-from server.url import join_url
+from server.upstream.url import join_url
 
 # 保持统一的日志器名称 "server.fastgpt"，与日志输出格式中的 %(name)s 字段约定一致。
 logger = logging.getLogger("server.fastgpt")

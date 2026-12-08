@@ -29,7 +29,7 @@ server {
 
     root /var/www/h2bot/dist;        # dist/ 内容所在的目录
 
-    # 头像上传（POST /api/avatar）上限为 5 MB（server/src/server/avatar.py），
+    # 头像上传（POST /api/avatar）上限为 5 MB（server/src/server/auth/avatar.py），
     # 对话图片与文件上传上游允许最大 500 MB。Nginx 默认请求体上限为 1 MB，
     # 设为 600m 以容纳 500 MB 文件及 multipart 表单封装开销。
     client_max_body_size 600m;
@@ -72,7 +72,7 @@ server {
 
 Nginx 的 `location` 优先级会按预期生效：`location = /index.html` 为精确匹配，优先级最高；`/api/` 和 `/assets/` 比 `/` 前缀更长，优先命中；其余路径进入 ①，内部重写到 `/index.html` 后会再次匹配并命中 ②，附带 `Cache-Control: no-cache` 响应头。
 
-关于上传大小：后端 `server/src/server/avatar.py` 将单张头像上限设为 5 MB（`MAX_UPLOAD_BYTES = 5 * 1024 * 1024`），对话中的图片与文件上传上游允许最大 500 MB。Nginx 的 `client_max_body_size` 默认值是 `1m`，如果不显式调大，超过 1 MB 的上传会在到达后端前直接被 Nginx 以 `413 Request Entity Too Large` 拦截。配置中设为 `600m`，可容纳 500 MB 原文件及 `multipart/form-data` 封装开销，具体大小限制由后端与上游分别把关；如果单机只部署本服务，也可以直接写在 `/etc/nginx/nginx.conf` 的 `http` 块内全局生效。
+关于上传大小：后端 `server/src/server/auth/avatar.py` 将单张头像上限设为 5 MB（`MAX_UPLOAD_BYTES = 5 * 1024 * 1024`），对话中的图片与文件上传上游允许最大 500 MB。Nginx 的 `client_max_body_size` 默认值是 `1m`，如果不显式调大，超过 1 MB 的上传会在到达后端前直接被 Nginx 以 `413 Request Entity Too Large` 拦截。配置中设为 `600m`，可容纳 500 MB 原文件及 `multipart/form-data` 封装开销，具体大小限制由后端与上游分别把关；如果单机只部署本服务，也可以直接写在 `/etc/nginx/nginx.conf` 的 `http` 块内全局生效。
 
 ## 部署步骤
 

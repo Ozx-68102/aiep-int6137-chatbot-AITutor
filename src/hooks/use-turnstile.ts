@@ -4,7 +4,7 @@ import {type RefObject, useEffect, useRef} from 'react';
  * Cloudflare Turnstile 人机验证组件封装：点击「登录」按钮时才显式渲染组件，平时不展示。
  * 验证成功或失败后保留当前组件视图，待用户修改用户名或密码时再移除（hide）；
  * 由于验证令牌为一次性有效，下次点击登录时会销毁旧实例并重新渲染全新组件完成验证。
- * 学生端登录与控制台登录表单各自挂载独立实例，action 参数与服务端校验约定一致（server/src/server/turnstile.py）。
+ * 学生端登录与控制台登录表单各自挂载独立实例，action 参数与服务端校验约定一致（server/src/server/auth/turnstile.py）。
  *
  * 挂载容器的 ref 由调用方创建并传入，不作为返回值暴露，避免返回值在渲染期间被读取时触发 React Compiler
  * 的渲染期读取 ref 检查。本 hook 不维护内部 React 状态，仅提供 start 与 hide 两个命令式方法，界面状态由表单自身维护。

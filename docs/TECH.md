@@ -59,9 +59,9 @@ npm install -g pnpm
 - 代码检查与类型检查：`ruff` 0.17.2；`basedpyright` 1.40.2（`standard` 档，配置在 `server/pyproject.toml` 的 `[tool.basedpyright]` 节）。
 - 格式化：`ruff format`（配置在 `server/pyproject.toml` 的 `[tool.ruff.format]`）。`uv run ruff format .` 修改代码格式，`uv run ruff format --check .` 仅检查格式不修改文件。在仓库根目录执行 `bash scripts/check-server.sh` 会依次运行 `ruff check`、`ruff format --check` 和 `basedpyright`。
 
-`uv run server` 是 `pyproject.toml` 注册的入口命令，启动监听 `127.0.0.1:3001` 的单进程 uvicorn 服务。路由按功能拆分在 `server/src/server/routes/` 下，`app.py` 只负责装配应用、生命周期、中间件和异常处理器；请求与响应模型定义在 `server/src/server/types/api.py`。
+`uv run server` 是 `pyproject.toml` 注册的入口命令，启动监听 `127.0.0.1:3001` 的单进程 uvicorn 服务。路由按功能拆分在 `server/src/server/api/` 下，`app.py` 只负责装配应用、生命周期、中间件和异常处理器；请求与响应模型集中定义在 `server/src/server/api/schemas.py`。
 
-`server/src/server/security/headers.py` 里的 `SecurityHeaders` 是纯 ASGI 中间件，注册在 `app.py` 最外层，为所有 HTTP 响应补充三条安全响应头（若路由端点已自行设置同名响应头则不覆盖）：`X-Content-Type-Options: nosniff`（禁止浏览器猜测 MIME 类型）、`X-Frame-Options: DENY`（禁止任何页面通过 iframe 嵌入本应用）、`Referrer-Policy: same-origin`（跨源跳转不发送 Referer）。`Content-Security-Policy` 和 `Strict-Transport-Security` 这类与证书及反向代理部署绑定的响应头留给 Nginx 统一发送，避免应用层和代理层重复设置。
+`server/src/server/core/headers.py` 里的 `SecurityHeaders` 是纯 ASGI 中间件，注册在 `app.py` 最外层，为所有 HTTP 响应补充三条安全响应头（若路由端点已自行设置同名响应头则不覆盖）：`X-Content-Type-Options: nosniff`（禁止浏览器猜测 MIME 类型）、`X-Frame-Options: DENY`（禁止任何页面通过 iframe 嵌入本应用）、`Referrer-Policy: same-origin`（跨源跳转不发送 Referer）。`Content-Security-Policy` 和 `Strict-Transport-Security` 这类与证书及反向代理部署绑定的响应头留给 Nginx 统一发送，避免应用层和代理层重复设置。
 
 ## 本地启动
 
@@ -100,7 +100,7 @@ uv run alembic upgrade head
 - 调试开关：`DEBUG`（设为 `1` 开启调试日志和全文日志；`0` 或其他值为关闭，关闭时若 FastGPT 三项配置为空则拒绝启动）。
 - 登录人机验证：`TURNSTILE_SECRET`（Cloudflare Turnstile 的服务端密钥）和 `TURNSTILE_HOSTNAMES`（允许通过校验的前端主机名列表，逗号分隔；本地开发填 `localhost`，正式部署填真实域名且不要保留 `localhost` 或 `127.0.0.1`）。
 
-变量名不要以 `VITE_` 开头。Vite 会把 `VITE_` 前缀的变量打包进前端静态资源，导致密钥泄露到浏览器。`.env` 只由后端在 `server/src/server/settings.py` 读取，配置模型定义在 `server/src/server/types/env.py`。
+变量名不要以 `VITE_` 开头。Vite 会把 `VITE_` 前缀的变量打包进前端静态资源，导致密钥泄露到浏览器。`.env` 只由后端在 `server/src/server/core/config.py` 读取（配置模型 `Settings` 定义在同一模块）。
 
 ## Git
 

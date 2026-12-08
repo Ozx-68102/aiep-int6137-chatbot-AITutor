@@ -1,4 +1,4 @@
-"""应用生命周期管理：初始化上游客户端、执行启动状态核对与后台过期令牌清扫。"""
+"""应用生命周期管理：初始化上游客户端、执行启动状态核对与后台周期清扫调度。"""
 
 import asyncio
 import logging
@@ -8,14 +8,41 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI
 from redis.exceptions import RedisError
 
-from server import chat_log, pushbus, reply_store, upstream
-from server.infra.redis_client import close_redis
-from server.security import sweep_expired_tokens_loop
-from server.settings import load_settings
-from server.streaming import registry, stopping
+from server import attachments, upstream
+from server.auth import SWEEP_INTERVAL_SECONDS, pushbus, sweep_expired_tokens
+from server.chat import messages, reply_store
+from server.chat.streaming import registry, stopping
+from server.core.config import load_settings
+from server.core.redis import close_redis
 from server.upstream import open_fastgpt
 
 logger = logging.getLogger("server.lifespan")
+
+
+async def _periodic_sweep_loop() -> None:
+    """后台定时清理循环：启动后立即执行一轮，随后按 SWEEP_INTERVAL_SECONDS 周期执行。
+
+    统一编排两项互不耦合的过期数据清扫任务（单轮异常仅记录警告日志，不终止循环）：
+    1. 清扫到期登录令牌，并向无有效令牌的账号广播过期事件（sweep_expired_tokens）；
+    2. 清扫上传超时仍未绑定至轮次的残留附件（sweep_unclaimed_attachments）。
+    """
+    while True:
+        try:
+            await sweep_expired_tokens()
+        except Exception as exc:
+            logger.warning("清扫过期令牌失败：%s", exc, exc_info=True)
+        try:
+            removed_attachments = await asyncio.to_thread(
+                attachments.sweep_unclaimed_attachments
+            )
+            if removed_attachments:
+                logger.info(
+                    "后台清扫：已删除 %d 条超时未绑定轮次的附件记录",
+                    removed_attachments,
+                )
+        except Exception as exc:
+            logger.warning("清扫未绑定附件记录失败：%s", exc, exc_info=True)
+        await asyncio.sleep(SWEEP_INTERVAL_SECONDS)
 
 
 @asynccontextmanager
@@ -24,9 +51,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # 启动状态核对（数据库侧）：将 message 表中残留的 streaming 记录批量标记为 failed。
     # 基于单进程部署前提（详见 docs/CHAT_STREAM_PROTOCOL.md「单进程前提」一节），
     # 服务启动时不存在活跃的流式生成轮次，残留的 streaming 记录均为异常中断轮次。
-    # 读取路径（history.merge_current_turn）具备降级展示逻辑，
+    # 读取路径（chat.history.merge_current_turn）具备降级展示逻辑，
     # 此处在启动时统一清理数据库状态。
-    stuck = await asyncio.to_thread(chat_log.fail_stuck_rounds)
+    stuck = await asyncio.to_thread(messages.fail_stuck_rounds)
     if stuck:
         logger.info("启动核对：已将 %d 条残留的 streaming 记录标记为 failed", stuck)
     # 启动状态核对（Redis 侧）：清理前次服务进程异常退出后残留的轮次状态、轮次编号、
@@ -48,10 +75,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # 导致单会话并发互斥检查静默失效。此处在启动阶段执行兼容性探测并记录日志，
     # 不阻断服务启动。
     await reply_store.probe_set_get_support()
-    # 启动后台过期令牌定时清扫任务：启动后立即执行一次，随后按 SWEEP_INTERVAL_SECONDS
-    # 周期循环执行。基于单进程部署前提，无需引入跨进程分布式锁
-    # （详见 docs/CHAT_STREAM_PROTOCOL.md「单进程前提」一节）。
-    sweep = asyncio.create_task(sweep_expired_tokens_loop())
+    # 启动后台周期清扫任务：启动后立即执行一次，随后按 SWEEP_INTERVAL_SECONDS 循环执行。
+    # 基于单进程部署前提，无需引入跨进程分布式锁（详见 docs/CHAT_STREAM_PROTOCOL.md）。
+    sweep = asyncio.create_task(_periodic_sweep_loop())
     try:
         yield
     finally:

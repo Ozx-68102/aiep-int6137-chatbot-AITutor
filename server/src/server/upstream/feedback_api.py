@@ -11,7 +11,7 @@ from uuid import UUID
 import httpx2
 
 from server.upstream.parsing import FastGPTError, _read_body
-from server.url import join_url
+from server.upstream.url import join_url
 
 # 保持统一的日志器名称 "server.fastgpt"，与日志输出格式中的 %(name)s 字段约定一致。
 logger = logging.getLogger("server.fastgpt")

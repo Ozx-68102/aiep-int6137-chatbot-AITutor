@@ -148,7 +148,7 @@ def _ensure_console_admin(session: Session) -> None:
             password_hash=PasswordHasher().hash(_CONSOLE_PASSWORD),
             role="admin",
             # 预设的初始口令同样置位强制改密标记。管理员控制台接口不强制拦截该标记
-            # （详见 routes/admin.py 说明），但仍在账号记录上保留初始状态标记。
+            # （详见 api/admin.py 说明），但仍在账号记录上保留初始状态标记。
             must_change_password=True,
             language_setting=LanguageSetting(locale=_INITIAL_LOCALE),
         ),

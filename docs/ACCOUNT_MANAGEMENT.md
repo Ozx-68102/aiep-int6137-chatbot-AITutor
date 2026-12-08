@@ -12,7 +12,7 @@ cookie 续期、令牌表定时清扫、失败限流、Turnstile 人机验证与
 
 `account.role` 列限定为 `chat`（学生，仅可登录聊天页）和 `admin`（管理员，仅可登录 `/admin` 控制台）两种取值，由数据库 `account_role_check` 约束保证（新增该列时，既有记录默认赋值为 `chat`）。
 
-登录校验（[server/src/server/security/accounts.py](../server/src/server/security/accounts.py) 的 `verified_account` 与 `require_role`）统一先核对密码、再检查角色：账号不存在或密码错误一律返回 401「用户名或密码不正确」；密码正确但角色与当前登录端不匹配时返回 403，明确告知该账号无权登录当前端。
+登录校验（[server/src/server/auth/accounts.py](../server/src/server/auth/accounts.py) 的 `verified_account` 与 `require_role`）统一先核对密码、再检查角色：账号不存在或密码错误一律返回 401「用户名或密码不正确」；密码正确但角色与当前登录端不匹配时返回 403，明确告知该账号无权登录当前端。
 
 接口鉴权按端隔离：聊天侧路由通过 `account_from_cookie` 只接受 `login` cookie 中的 `chat` 账号；`/api/admin/*` 路由通过 `admin_from_cookie` 只接受 `admin_login` cookie 中的 `admin` 账号；修改密码接口 `/api/password` 通过 `password_account` 同时支持聊天端与控制台端登录态。
 
@@ -20,20 +20,20 @@ cookie 续期、令牌表定时清扫、失败限流、Turnstile 人机验证与
 
 ### 密码规则与强度检测
 
-前后端共用同一套强制校验规则（前端负责即时提示，后端负责强制拦截，两端的简体中文错误提示逐字一致；后端实现在 [server/src/server/passwords.py](../server/src/server/passwords.py)）：
+前后端共用同一套强制校验规则（前端负责即时提示，后端负责强制拦截，两端的简体中文错误提示逐字一致；后端实现在 [server/src/server/auth/passwords.py](../server/src/server/auth/passwords.py)）：
 
 - 最小长度按角色区分：`chat` 账号为 6 到 128 位，`admin` 账号为 8 到 128 位（`min_length_for_role`），长度不符时返回提示「密码长度须为 {min} 至 {max} 个字符」。
 - 仅允许不含空格的可打印 ASCII 字符（英文键盘连续字符；前端密码设置输入框在输入时自动过滤非 ASCII 字符与空格，后端执行相同校验，违规时分别提示「密码不能包含空格」与「密码只能包含英文字母、数字和常见英文符号」）。限制非 ASCII 字符是因为桌面浏览器 `type="password"` 输入框默认禁用输入法组字，用户在移动端粘贴中文密码后切换到桌面端将无法输入；禁止空格后无法使用空格分隔的多词短语（例如带空格的 `correct horse` 原本评为「强」，连写为高频双词 `correcthorse` 会降为「弱」），但词频较低的连写词组仍能获得较高强度评分（实测 `dinosaurbirthday` 评为「一般」，`bananahorse42` 评为「强」）。
 - 不允许包含当前用户名（不区分大小写，违规提示「密码不能包含用户名」），也不允许命中静态弱口令拒绝名单（如 `123456`、`qwerty` 等，命中时提示「该密码过于常见，请重新设置」；前后端各维护一份相同清单，修改时需两处同步）。
 - 初始化预设密码（`test01`、`admin`）及控制台重置生成的 10 位随机字母数字密码豁免上述复杂度策略，但都会设置 `must_change_password = True`，要求学生在聊天页首次登录时先修改为符合上述规则的新密码。
 
-共用密码模块 `server/src/server/passwords.py` 提供五个函数：`hash_password(password)`、`verify_password(stored_hash, password)`、`needs_rehash(stored_hash)`、`generate_password(length)` 和返回中文错误原因的 `check_password_policy(password, username, *, min_length=...)`。
+共用密码模块 `server/src/server/auth/passwords.py` 提供五个函数：`hash_password(password)`、`verify_password(stored_hash, password)`、`needs_rehash(stored_hash)`、`generate_password(length)` 和返回中文错误原因的 `check_password_policy(password, username, *, min_length=...)`。
 
 前端密码强度条（`src/components/settings/password-strength.ts` 与 `PasswordStrength.tsx`）采用 `zxcvbn-ts`，按字典加常见模式估算破解猜测次数，将 0 到 4 分映射为「太弱 / 弱 / 一般 / 强」四档：加载 `common`、`en`、`zh` 三个官方词库，并针对官方 `zh` 包 `commonWords` 带声调导致无法匹配无声调拼音连写的问题，补充了约 70 条常见拼音弱口令词表（实测见 [FINDINGS.md](FINDINGS.md) 2026-11-03 条目）。词库在打开设置密码界面时动态加载，首屏主包仅增加约 9 kB。当输入未达最小长度、包含用户名或命中静态弱口令名单时，直接显示「太弱」；其余情况下强度分仅作参考建议，不阻止提交。
 
 ### 自助改密与首次登录强制改密
 
-后端接口 `POST /api/password`（[server/src/server/routes/auth.py](../server/src/server/routes/auth.py)）接收旧密码、新密码与确认新密码，接入与登录相同的双维度失败限流；请求体不写入日志。校验通过后在同一事务内更新 Argon2id 哈希、将 `must_change_password` 清为 `False`、删除该账号全部 `login_token` 行，清除响应中的 `login` 与 `admin_login` cookie，并通过 `pushbus` 广播 `password_changed` 事件，使该账号所有在线设备同时下线。
+后端接口 `POST /api/password`（[server/src/server/api/auth.py](../server/src/server/api/auth.py)）接收旧密码、新密码与确认新密码，接入与登录相同的双维度失败限流；请求体不写入日志。校验通过后在同一事务内更新 Argon2id 哈希、将 `must_change_password` 清为 `False`、删除该账号全部 `login_token` 行，清除响应中的 `login` 与 `admin_login` cookie，并通过 `pushbus` 广播 `password_changed` 事件，使该账号所有在线设备同时下线。
 
 聊天端修改密码界面采用独立页面设计（不使用弹窗，防止误触背景遮罩关闭弹窗导致已输入内容丢失），并拆分为两条独立路径（[ChangePasswordPage.tsx](../src/components/settings/ChangePasswordPage.tsx)）：从设置弹窗进入时跳转至自助改密页 `/change-pwd`（旧路径 `/password` 自动重定向至此，点击「取消」按浏览器历史后退或返回聊天首页）；带有 `must_change_password` 标记的学生账号登录后，由后端中间件（非豁免 `/api/` 路径返回 403 `must_change_password`）和前端路由限制在强制改密页 `/force-change-pwd`，页面顶部展示说明横幅「当前使用的是初始密码或临时密码，请先修改密码后再继续使用。」，用户须完成密码修改后重新登录，或点击「放弃本次登录」注销受限会话（详见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)「强制修改密码的拦截」）。
 
@@ -41,11 +41,11 @@ cookie 续期、令牌表定时清扫、失败限流、Turnstile 人机验证与
 
 ### 后端错误响应约定
 
-所有接口错误响应统一采用 `{"detail": "中文提示"}` 格式。Pydantic 请求体校验失败（422）由 [server/src/server/errors.py](../server/src/server/errors.py) 的 `validation_error_handler` 转换为单条中文字符串 `detail`（前端仅解析字符串类型的 `detail`，默认错误数组结构无法直接提取为单句提示）。同理，密码策略校验统一在业务函数中调用 `check_password_policy` 并返回带中文错误提示的 HTTP 400 响应，不使用 Pydantic 的 `Field(min_length=...)` 声明密码长度规则。
+所有接口错误响应统一采用 `{"detail": "中文提示"}` 格式。Pydantic 请求体校验失败（422）由 [server/src/server/core/errors.py](../server/src/server/core/errors.py) 的 `validation_error_handler` 转换为单条中文字符串 `detail`（前端仅解析字符串类型的 `detail`，默认错误数组结构无法直接提取为单句提示）。同理，密码策略校验统一在业务函数中调用 `check_password_policy` 并返回带中文错误提示的 HTTP 400 响应，不使用 Pydantic 的 `Field(min_length=...)` 声明密码长度规则。
 
 ### 管理员控制台
 
-控制台位于独立路由 `/admin`（按需懒加载分块 [AdminConsole.tsx](../src/components/admin/AdminConsole.tsx)，聊天界面不展示任何跳往 `/admin` 的链接），使用独立 `admin_login` cookie 和 `/api/admin/*` 接口（[server/src/server/routes/admin.py](../server/src/server/routes/admin.py)）：
+控制台位于独立路由 `/admin`（按需懒加载分块 [AdminConsole.tsx](../src/components/admin/AdminConsole.tsx)，聊天界面不展示任何跳往 `/admin` 的链接），使用独立 `admin_login` cookie 和 `/api/admin/*` 接口（[server/src/server/api/admin.py](../server/src/server/api/admin.py)）：
 
 - 后端提供四个接口：`POST /api/admin/login`（带 Turnstile 验证与限流）、`GET /api/admin/accounts`（按 `username` 排序返回账号名与角色）、`POST /api/admin/accounts/reset-password`（通过 `generate_password(10)` 生成一次性随机密码，在同一事务内更新哈希、置 `must_change_password = True`、清空该账号全部令牌并推送 `admin_reset`，对包括管理员自身在内的任意账号可用）、`POST /api/admin/logout`。
 - 前端提供简体中文、繁体中文、英文三语界面：包含登录框、账号列表（含列表为空时的提示行与表头手动刷新按钮）、重置确认框、一次性新密码展示面板（带右侧复制按钮，支持 2 秒「已复制」状态反馈；通过给 `Modal` 传入空关闭回调屏蔽遮罩点击和 `Esc`，只能点击显式关闭按钮收起，防止误触丢失只显示一次的新密码）、管理员自助「修改我的密码」弹窗（[ChangeMyPasswordDialog.tsx](../src/components/admin/ChangeMyPasswordDialog.tsx)，不与强制改密拦截联动）以及退出确认框。
@@ -53,9 +53,9 @@ cookie 续期、令牌表定时清扫、失败限流、Turnstile 人机验证与
 
 ### 头像上传、缓存与协商
 
-上传接口 `POST /api/avatar`（[server/src/server/avatar.py](../server/src/server/avatar.py) 与 `routes/profile.py`）将图片按 EXIF 方向摆正、居中裁剪缩放为 256×256 的无 EXIF PNG 后存入 `account.avatar` 列（`SVG` 因同源脚本风险拒绝接收）：
+上传接口 `POST /api/avatar`（[server/src/server/auth/avatar.py](../server/src/server/auth/avatar.py) 与 `api/profile.py`）将图片按 EXIF 方向摆正、居中裁剪缩放为 256×256 的无 EXIF PNG 后存入 `account.avatar` 列（`SVG` 因同源脚本风险拒绝接收）：
 
-- 前端在 [AvatarPicker.tsx](../src/components/settings/AvatarPicker.tsx) 选择文件时先做本地预检，要求文件大小不超过 5 MB，且类型为 PNG、JPG、JPEG、HEIC 或 HEIF（同时识别单图与多帧 `image/heic-sequence`、`image/heif-sequence` MIME，对部分浏览器返回空 `file.type` 的 `.heic` 文件回退按扩展名判断），不符合要求时立即通过 `role="alert"` 显示三语错误提示，不发起上传请求；后端 `avatar.py` 仍执行完整的 5 MB、2000 万像素上限与图像格式校验。
+- 前端在 [AvatarPicker.tsx](../src/components/settings/AvatarPicker.tsx) 选择文件时先做本地预检，要求文件大小不超过 5 MB，且类型为 PNG、JPG、JPEG、HEIC 或 HEIF（同时识别单图与多帧 `image/heic-sequence`、`image/heif-sequence` MIME，对部分浏览器返回空 `file.type` 的 `.heic` 文件回退按扩展名判断），不符合要求时立即通过 `role="alert"` 显示三语错误提示，不发起上传请求；后端 `auth/avatar.py` 仍执行完整的 5 MB、2000 万像素上限与图像格式校验。
 - `parseProfile`（[profile.ts](../src/api/profile.ts)）按后端 `ProfileResponse` 的 `avatar_url` 字段读取头像地址（2026-11-06 修复过早先前端误读 `value.avatarUrl` 导致始终回退默认头像的问题）。获取自定义头像地址后，前端在后台异步请求图片并转为 `dataURL`，存入 [profile-cache.ts](../src/session/profile-cache.ts) 管理的独立 `localStorage` 键 `h2bot-avatar`（与存放用户名和语言的 `h2bot-profile` 分键存储，避免图片数据占满存储配额而影响基础资料写入；超过 5 MB 或请求失败时静默跳过）。应用启动时优先读取该缓存，后端暂时不可达时侧栏和设置弹窗仍可直接显示本人头像；主动退出登录时随 `clearCachedProfile` 一并清除。
 - `GET /api/avatar` 响应附带基于图片字节 SHA-256 前 16 位的 `ETag` 和 `Cache-Control: private, max-age=86400`；收到 `If-None-Match`（`_etag_matches` 支持去掉 `W/` 前缀、双引号、逗号分隔多值及 `*` 比对）命中时直接返回 304。`/api/profile` 返回的 `avatar_url` 同时附带 `?v=<同一哈希>` 查询参数，更换头像后 URL 立即变化，兼顾强缓存与即时更新。
 
@@ -63,7 +63,7 @@ cookie 续期、令牌表定时清扫、失败限流、Turnstile 人机验证与
 
 服务端登录态失效（改密、控制台重置、定时清扫过期令牌）通过实时推送与请求 401 两条路径通知前端，并在失效时保留用户当前页面数据：
 
-- `GET /api/events` 基于单进程内存总线 `server/src/server/pushbus.py` 与 `routes/events.py` 提供 SSE 实时推送：连接建立后立即发送一次当前有效状态 `{"valid": true, "account": "…"}`（断线重连后自动同步最新状态），每 15 秒发送 `: ping` 心跳；令牌失效时发送 `{"valid": false, "reason": "expired|password_changed|admin_reset", "message": "…"}` 并关闭流（主动退出登录不发推送，改由前端 `localStorage` 的 `h2bot-logout` 跨标签页同步）。
+- `GET /api/events` 基于单进程内存总线 `server/src/server/auth/pushbus.py` 与 `api/events.py` 提供 SSE 实时推送：连接建立后立即发送一次当前有效状态 `{"valid": true, "account": "…"}`（断线重连后自动同步最新状态），每 15 秒发送 `: ping` 心跳；令牌失效时发送 `{"valid": false, "reason": "expired|password_changed|admin_reset", "message": "…"}` 并关闭流（主动退出登录不发推送，改由前端 `localStorage` 的 `h2bot-logout` 跨标签页同步）。
 - 任何业务请求收到带 `reason` 的 401 响应（最小 HTTP 版契约），或收到上述 `valid: false` 推送帧时，聊天页进入原页保留的会话过期状态（保留会话列表、消息与按会话草稿，在输入区上方常驻显示会话过期提示条并支持在登录弹窗中原地重新登录）；退回整页登录界面的路径通过 `h2bot-unsent` 保存未发出的提问，未完成回复的轮询请求遇到 401 时也会立即停止并转入会话过期处理。
 
 ## 暂未实施的事项
