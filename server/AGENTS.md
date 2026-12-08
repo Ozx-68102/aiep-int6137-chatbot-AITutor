@@ -15,18 +15,18 @@
 
 在 `server/` 里执行：
 
-- `uv sync`：按 `uv.lock` 装好依赖（Python 版本锁定 3.13）。
+- `uv sync`：按 `uv.lock` 安装依赖（Python 版本锁定 3.13）。
 - `uv lock --check`：检查锁文件。
 - `uv run ruff check .`：代码规范检查。
-- `uv run ruff format .`：按 ruff 的规则改格式。
-- `uv run ruff format --check .`：只查格式，不改文件。
+- `uv run ruff format .`：按 ruff 规则格式化代码。
+- `uv run ruff format --check .`：仅检查代码格式，不修改文件。
 - `uv run basedpyright`：类型检查（standard 档，配置在 `pyproject.toml` 的 `[tool.basedpyright]` 节）。
-- `uv run server`：起服务，等价于仓库根目录的 `pnpm run dev:backend`。
-- `uv run python -m server.db.init`：为新数据库建表并创建预设账号，账号已存在时不改密码。不要每次起服务都跑；已有数据库升级表结构改走下面的 Alembic 迁移。
-- `uv run alembic upgrade head`：把已有数据库升级到最新表结构。
-- 前后端一键全查在仓库根目录执行：`bash scripts/check-all.sh`（`.githooks/pre-commit` 跑的就是它）。
+- `uv run server`：启动后端服务，等价于仓库根目录的 `pnpm run dev:backend`。
+- `uv run python -m server.db.init`：为新数据库建表并创建预设账号，账号已存在时不修改密码。不要在每次启动服务时执行；已有数据库升级表结构请使用下面的 Alembic 迁移。
+- `uv run alembic upgrade head`：将已有数据库升级到最新表结构。
+- 前后端全量静态检查在仓库根目录执行：`bash scripts/check-all.sh`（`.githooks/pre-commit` 执行的也是该脚本）。
 
-起服务前，本机 PostgreSQL 和 Redis 必须在运行。想一次跑完后端三项静态检查，可在仓库根目录执行 `bash scripts/check-server.sh`。
+启动服务前，本机 PostgreSQL 和 Redis 必须处于运行状态。如需一次执行后端三项静态检查，可在仓库根目录运行 `bash scripts/check-server.sh`。
 
 ## 验收
 
@@ -34,13 +34,13 @@
 
 ## 迁移
 
-表结构变更走 Alembic：配置在 `alembic.ini`，脚本在 `migrations/`（入口 `migrations/env.py`，版本文件在 `migrations/versions/`）。
+表结构变更使用 Alembic 管理：配置位于 `alembic.ini`，脚本位于 `migrations/`（入口为 `migrations/env.py`，版本文件位于 `migrations/versions/`）。
 
-- 跑迁移：`cd server && uv run alembic upgrade head`。
-- 表结构变更（加列、加索引、改约束）一律写成新的迁移文件，不再往 `db/init.py` 里加 `_ensure_*_column` 那种手写字段补丁；已有的补丁函数原样留着。
-- 版本文件的 revision id 用四位递增编号（`0001`、`0002`……），文件名 `<rev>_<slug>.py`；新迁移的 `down_revision` 指向当前最新的版本。
-- 新数据库初始化仍走 `create_all`：`uv run python -m server.db.init` 继续负责新库建表和预设账号。两条路径产出的表结构必须一致：模型里声明的索引（如 `ix_login_token_expires_at`）由 `create_all` 建出来，迁移文件里用 `CREATE INDEX IF NOT EXISTS` 这种幂等写法，谁先跑都不冲突。
-- `migrations/env.py` 复用 `server.db.session.get_engine()` 拿数据库 URL，不在 `alembic.ini` 里另配，也不复制密钥读取逻辑。
+- 执行迁移：`cd server && uv run alembic upgrade head`。
+- 表结构变更（新增列、新增索引、修改约束）一律编写新的迁移文件，不再往 `db/init.py` 中添加 `_ensure_*_column` 这类手写字段补丁；已有的补丁函数保持原样保留。
+- 版本文件的 revision id 使用四位递增编号（`0001`、`0002`……），文件名为 `<rev>_<slug>.py`；新迁移的 `down_revision` 指向当前最新版本。
+- 新数据库初始化仍使用 `create_all`：`uv run python -m server.db.init` 继续负责新库建表和创建预设账号。两条路径产出的表结构必须一致：模型中声明的索引（如 `ix_login_token_expires_at`）由 `create_all` 创建，迁移文件中使用 `CREATE INDEX IF NOT EXISTS` 这类幂等写法，无论先后执行顺序如何都不会冲突。
+- `migrations/env.py` 复用 `server.db.session.get_engine()` 获取数据库 URL，不在 `alembic.ini` 中另行配置，也不复制密钥读取逻辑。
 
 ## FastGPT 的版本基线
 
@@ -50,7 +50,7 @@ FastGPT 是同学搭建的私有化部署，当前基线是 v4.17.4（2026-12-08
 
 - 文档站 doc.fastgpt.io 的「对话接口」页不一定对应我们的版本。从 4.15.0 起官方不再手工维护接口说明，改成放在部署根地址的 `/apidoc/devapi` 和 `/apidoc/systemopenapi`（不在 `/api` 下），我们这个部署上两个地址都能打开，可以拿来对照实际暴露的路由。
 - FastGPT 的接口说明分三层：代码里的 OpenAPI 定义（`packages/global/openapi/**`，每个路由带 summary 和 description）、文档站的手写页（`document/content/docs/**`），以及部署上的自动清单。文档没写而源码里有是常态，两边都不是全集。
-- 要确认某个接口存不存在、地址和参数是什么，直接看官方仓库 tag `v4.17.4` 的源码，再用一次实测确认。聊天相关的实现在 `projects/app/src/pages/api/`，OpenAPI 定义在 `packages/global/openapi/core/chat/`，一轮问答的落库和生成锁在 `packages/service/core/chat/`。
+- 要确认某个接口是否存在、路径和参数是什么，直接查阅官方仓库 tag `v4.17.4` 的源码，再通过实测确认。聊天相关的实现在 `projects/app/src/pages/api/`，OpenAPI 定义在 `packages/global/openapi/core/chat/`，单轮问答的数据库写入和生成锁在 `packages/service/core/chat/`。
 
 看源码不用克隆整个仓库，取单个文件就行：
 
@@ -58,12 +58,12 @@ FastGPT 是同学搭建的私有化部署，当前基线是 v4.17.4（2026-12-08
 curl -sL https://raw.githubusercontent.com/labring/FastGPT/v4.17.4/<路径>
 ```
 
-## 我们走的接口
+## 对接的上游接口
 
-- 聊天走 `POST {访问地址}/v2/chat/completions`（v2 接口）。v1 和 v2 的请求与响应几乎一样，差别在工作流怎么判停：v2 看 Redis 里的停止标记，v1 只看客户端连接断没断。`stream: true` 时上游的业务错误是 HTTP 200 加一帧 `event: error`，不是非 200 状态码。
-- 停止上游要另外调 `POST {访问地址}/v2/chat/stop`，请求体是 `{appId, chatId}`。光断连接在 v2 上停不住上游（实测不叫停的话，上游会把整篇答案写完）。v4.17.4 的这个接口写完标记就返回，不等工作流收尾；每场会话又有生成锁，锁没放开就发下一轮会被上游以 `chatIsGenerating` 拒掉，所以叫停后要用 `POST {访问地址}/core/chat/history/getHistoryStatus` 等锁放开（`server/src/server/streaming/stopping.py`）。
-- 重发时删上游旧轮走 `DELETE {访问地址}/core/chat/record/delete`（参数放 JSON 请求体）。v4.14.5 的 `core/chat/item/delete` 已经不存在。
-- 依据和实测见 [docs/FASTGPT_API.md](../docs/FASTGPT_API.md)。
+- 对话生成调用 `POST {访问地址}/v2/chat/completions`（v2 接口）。v1 与 v2 的请求和响应结构基本一致，区别在于工作流的停止判定机制：v2 检查 Redis 中的停止标记，v1 仅检测客户端连接是否断开。`stream: true` 时，上游以 HTTP 200 响应并在流内发送一帧 `event: error` 报告业务错误，不会返回非 200 状态码。
+- 停止上游生成需额外调用 `POST {访问地址}/v2/chat/stop`，请求体为 `{appId, chatId}`。在 v2 接口下，仅断开客户端连接无法中止上游工作流（实测若不调用停止接口，上游会继续生成完整回答）。v4.17.4 的停止接口在写入停止标记后立即返回，不等待工作流结束；同时每场会话设有生成锁，在锁释放前发起下一轮请求会被上游以 `chatIsGenerating` 拒绝，因此调用停止接口后需通过 `POST {访问地址}/core/chat/history/getHistoryStatus` 轮询等待生成锁释放（`server/src/server/streaming/stopping.py`）。
+- 重试或编辑重发时删除上游旧轮次调用 `DELETE {访问地址}/core/chat/record/delete`（参数置于 JSON 请求体）。v4.14.5 中的 `core/chat/item/delete` 已移除。
+- 接口依据与实测记录见 [docs/FASTGPT_API.md](../docs/FASTGPT_API.md)。
 
 ## 边界
 
@@ -74,10 +74,10 @@ curl -sL https://raw.githubusercontent.com/labring/FastGPT/v4.17.4/<路径>
 - FastGPT 的地址、应用 id、变量名、登录方式和接口路径都不臆造，缺了就问。
 - 密钥只放仓库根目录 `.env`（已忽略），由 `server/src/server/settings.py` 读取。不写进代码，也不写进日志。
 - 日志在仓库根目录的 `logs/server.log`，超过 5MB 会轮转归档。里面写着用户提问和 FastGPT 的上游原文，不要贴进提交说明、文档或 issue。
-- 新的 Redis 键空间一律挂在 `h2botapp-chat:` 前缀底下：应用连接的 Redis 用户 `h2bot_app` 的 ACL 只放行这一个前缀，别的前缀会报 `NoPermissionError`，而且按「Redis 不通就放行」的降级写法，这个错误不会直接暴露，功能会静默失效。要另起前缀先请维护者放开 ACL。实测见 [docs/FINDINGS.md](../docs/FINDINGS.md) 2026-11-02 那条。
-- 只能单 worker 运行，不要加 `--workers`：停止一轮问答靠在本进程里找到对应的后台任务并取消，启动时的残留状态清理、过期令牌清扫和 `/api/events` 进程内推送总线也都按单进程设计。多 worker 时停止请求大概率落到另一个进程，找不到任务却照样返回成功，用户按了停止但回答还在继续写。遇到容量瓶颈先考虑精简查询和提升机器规格。细节见 [docs/CHAT_STREAM_PROTOCOL.md](../docs/CHAT_STREAM_PROTOCOL.md)「单进程前提」一节。
+- 新增的 Redis 键空间必须统一使用 `h2botapp-chat:` 前缀：应用连接的 Redis 用户 `h2bot_app` 的 ACL 仅放行该前缀，使用其他前缀会触发 `NoPermissionError`；且按照「Redis 不可用时降级放行」的容错逻辑，该错误不会直接抛出，对应功能会静默失效。如需新增其他前缀，须先请维护者更新 ACL。实测记录见 [docs/FINDINGS.md](../docs/FINDINGS.md) 2026-11-02 条目。
+- 后端只能以单 worker 模式运行，不要添加 `--workers` 参数：中止单轮问答依赖在当前进程内查找并取消对应的后台任务，服务启动时的残留状态清理、过期令牌清扫以及 `/api/events` 进程内推送总线也均按单进程设计。开启多 worker 时，停止请求很可能被分发到其他进程，因找不到任务而直接返回成功，导致用户点击停止后上游回答仍在继续生成。遇到容量瓶颈时应优先精简数据库查询与提升服务器规格。详见 [docs/CHAT_STREAM_PROTOCOL.md](../docs/CHAT_STREAM_PROTOCOL.md)「单进程前提」一节。
 - 配置模型和接口模型在 `server/src/server/types`。
 
 ## 登录状态
 
-登录凭据存在名为 `login` 的 cookie 里：cookie 里放令牌原文，数据库的 `login_token` 表存它的哈希。有效期 7 天，除 `/api/status` 外每个带 cookie 的请求都会续期 7 天。未登录的请求返回 401（JSON；带失效 cookie 的会话类 401 还会附带 `reason` 字段，见 [docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md](../docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md)）。返回 401 时服务端不删 cookie，主动清 cookie 的只有退出登录、控制台退出登录和修改密码三条路径；因此带了过期 cookie 的请求会让页面进入留在原页面的会话过期状态（输入区分隔线上方挂出提示并允许就地重新登录），不会直接清空当前页面。
+登录凭据保存在名为 `login` 的 cookie 中：cookie 存放令牌明文，数据库的 `login_token` 表存储其哈希值。有效期为 7 天，除 `/api/status` 外，每个携带有效 cookie 的请求都会将有效期顺延 7 天。未通过认证的请求返回 401（JSON 格式；携带已失效 cookie 的会话类 401 还会附带 `reason` 字段，见 [docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md](../docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md)）。返回 401 时服务端不会清除 cookie，主动清除 cookie 的路径仅包括退出登录、控制台退出登录和修改密码；因此携带过期 cookie 的请求会使前端进入原页保留的会话过期状态（在输入区分隔线上方显示提示条并支持在当前页面重新登录），不会直接清空当前页面。

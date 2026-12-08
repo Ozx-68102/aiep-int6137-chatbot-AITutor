@@ -27,7 +27,7 @@
 - 登录态、令牌与限流（cookie、令牌清扫、401 原因、防暴力破解、人机验证）：[docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md](docs/LOGIN_SESSIONS_AND_RATE_LIMITING.md)
 - 账号、密码规则、控制台与头像：[docs/ACCOUNT_MANAGEMENT.md](docs/ACCOUNT_MANAGEMENT.md)
 - 轮次日志与排查（`turn_summary`、`DEBUG` 开关、`turn_dump`）：[docs/TURN_LOGGING_AND_DIAGNOSTICS.md](docs/TURN_LOGGING_AND_DIAGNOSTICS.md)
-- 聊天页面行为（滚动、等待气泡、打字机播放、轮询、错误边界、会话过期后留在原页面的状态）：[docs/CHAT_PAGE_BEHAVIOR.md](docs/CHAT_PAGE_BEHAVIOR.md)
+- 聊天页面行为（滚动、等待气泡、打字机播放、轮询、错误边界、会话过期时的原页保留状态）：[docs/CHAT_PAGE_BEHAVIOR.md](docs/CHAT_PAGE_BEHAVIOR.md)
 - 气泡下方的提示、重试、编辑重发、复制与点赞点踩：[docs/MESSAGE_ACTIONS.md](docs/MESSAGE_ACTIONS.md)
 - 界面上的提示（警示框、气泡脚注、表单错误行、Toast）放在哪里、什么颜色：[docs/UI_WARNINGS.md](docs/UI_WARNINGS.md)
 - UI 组件体系：daisyUI 5（类名速查 daisyui.com/components）；主题变量和插件接线在 `src/index.css`
@@ -48,10 +48,10 @@
 - 用户名和语言另外记在 localStorage 的 `h2bot-profile` 里，自定义头像数据分键记在 `h2bot-avatar` 里（`src/session/profile-cache.ts`）：接口服务连不上的时候靠它们保留当前用户名、头像和界面语言，退出登录时要一并清掉，别当成冗余删了。
 - 密钥只放根目录 `.env`（已忽略）。不进前端代码、不加 `VITE_` 前缀。
 - 界面一律用 daisyUI 5 的组件类（`btn`、`input`、`card`、`alert`、`chat`、`table`、`menu`、`avatar`、`loading` 等），不再手写「描边 + 圆角 + hover 变色」这类 utility 组合。颜色优先用语义类（`btn-primary`、`text-error`、`bg-base-200`），它们在 `aiep` 主题下与 stone/emerald 色板同值。类名的权威参考是 `node_modules/daisyui/components/*.css`（按钮在 `button.css`，不在 `btn.css`），别凭记忆猜。
-- 聊天气泡是 `.chat` 包装加 `.chat-bubble` 双层结构（`src/components/chat/message-class.ts`），气泡下方的按钮要包 `.chat-footer`，否则会被 grid 定位挤歪。
+- 聊天气泡是 `.chat` 包装加 `.chat-bubble` 双层结构（`src/components/chat/message-class.ts`），气泡下方的按钮需包裹在 `.chat-footer` 内，否则在 `.chat` 的 grid 布局下会发生位置偏移。
 - 提示面（警示框、行内表单错误、Toast、气泡脚注）背景一律 `bg-base-100` 白底、文字一律 `base-content` 黑字，语义色只出现在图标上（红 `text-error`、琥珀 `text-warning`、绿 `text-success`）；不要用 `alert-error` / `alert-warning` / `alert-success` 的整块语义色背景（2026-11-04 维护者决定，规则正文在 [docs/UI_WARNINGS.md](docs/UI_WARNINGS.md)）。
-- `src/components/shell/Modal.tsx` 面板上的 `opacity-100 scale-100` 两个类用来覆盖 `.modal-box` 的默认隐藏样式：daisyUI 靠 `.modal-open` 父级解锁可见，而本项目用的是自建 portal 外壳、没有那个父级。删掉这两个类，所有弹窗会直接隐形。
-- 会话行和语言菜单的浮层保持 `createPortal` 结构，不要换成 daisyUI 的 dropdown：dropdown 依赖行内定位，会被行上动画的 `transform` 层叠上下文困住（原理见 [docs/FINDINGS.md](docs/FINDINGS.md) 2026-10-31 那条）。
+- `src/components/shell/Modal.tsx` 面板上的 `opacity-100 scale-100` 两个类用来覆盖 `.modal-box` 的默认隐藏样式：daisyUI 靠 `.modal-open` 父级解锁可见，而本项目用的是自建 portal 外壳、没有那个父级。删掉这两个类，所有弹窗会保持透明不可见。
+- 会话行和语言菜单的浮层保持 `createPortal` 结构，不要换成 daisyUI 的 dropdown：dropdown 依赖行内定位，会受限于行上动画产生的 `transform` 层叠上下文与包含块（原理见 [docs/FINDINGS.md](docs/FINDINGS.md) 2026-10-31 那条）。
 - CSS 注释里不要出现 `col-*/offset-*` 这种带 `*/` 的写法：注释会提前终止，后面的 `@plugin` 块被静默丢弃。构建照常成功，只有一条 `Unexpected token` 警告，产物却少了整个插件（2026-11-03 遇到过）。
 - 格式交给工具：写完跑对应的 fmt 命令，不要手动改回去对抗格式化结果。
 - 工作草稿不进仓库目录：中间稿、对比输出、导入数据、一次性脚本这类临时文件一律放系统临时目录（`/tmp` 或 `$TMPDIR`），用完即删；确实需要放进仓库的，名字用 `.tmp-` 前缀，收尾前自己删掉。结束工作前过一遍 `git status`：除维护者自己的文件外不应有新的未跟踪残留，不要让维护者每次提醒（2026-11-06 遇到过一个会话把 `push-scratch/` 留在根目录十几个小时没人清理）。维护者自己的未跟踪文件（资料、讨论稿）不要动，也不要替维护者决定去留。
@@ -75,7 +75,7 @@
 - 远端 GitHub 已经导入同一份分支名规则集（https://conventionalbranch.org/enforce/#rulesets）。不合规的分支名推不上去，本地用 `--no-verify` 跳过钩子也绕不过。
 - 用 LayerFS 并行开发时，最终合并在 LayerFS 里做，零冲突才写进 git：用 `git commit-tree` 把那边的分支和提交复制过来，拓扑、每个提交的时间戳、每一步的改动痕迹都原样保留。唯一例外是只建目录的步骤（LayerFS 的 `fs.mkdir` 提交）：git 不跟踪空目录，这类步骤没有对应物，复制时跳过、让后续提交直接挂到上一个有内容的提交上，git 历史里不允许出现零改动的空提交（2026-11-06 遇到过）。分支名和提交信息按上面两条钩子规矩写（`commit-tree` 是底层命令，不触发钩子，所以要逐条拿 `.githooks/commit-msg` 预检）。复制出来的合并提交，信息里引用的分支名要用 git 侧的合规名（`feature/password-relax` 这种），不要原样复制 LayerFS 的合并消息，因为 LayerFS 分支名不允许斜杠，照抄过来必不合规（2026-11-03 遇到过）。有冲突就停下来问维护者怎么合，不自己决定。
 - 反方向（本地 git 领先 LayerFS，要同步回去）走这套流程：先 fork 分支，按 git 提交逐个执行 `fs.apply`（文件内容取 `git show <hash>:<path>`，提交信息照抄，保留中间状态），再对比全量文件 md5 复验零差异，在沙箱里构建验证后执行 `branch publish`。不要用 `layerfs init` 重建（macOS 上它本身有缺陷，无法完成初始化且会写坏项目记录，见 [docs/FINDINGS.md](docs/FINDINGS.md) 2026-11-03 两条）。
-- LayerFS 沙箱里前端命令可用，但 `main` 已不再带 `node_modules`（2026-11-05 重新初始化后只留源码）：挂了工作区先跑 `CI=true pnpm install --frozen-lockfile`（镜像里有热缓存，实测约 10 秒），然后 `pnpm check`、`vite build` 都实测通过；npm 不能在 pnpm 树里跑（会报 `catalog:` 协议错误）。早先「main 的 node_modules 按 Linux 重建并发布」的说法已随重新初始化作废，相关历史见 [docs/FINDINGS.md](docs/FINDINGS.md) 2026-11-03 条目。
+- LayerFS 沙箱里前端命令可用，但 `main` 已不再带 `node_modules`（2026-11-05 重新初始化后只留源码）：挂载工作区后先运行 `CI=true pnpm install --frozen-lockfile`（镜像里有热缓存，实测约 10 秒），然后 `pnpm check`、`vite build` 都实测通过；npm 不能在 pnpm 树里运行（会报 `catalog:` 协议错误）。早先「main 的 node_modules 按 Linux 重建并发布」的说法已随重新初始化作废，相关历史见 [docs/FINDINGS.md](docs/FINDINGS.md) 2026-11-03 条目。
 - 同步完成之后，把本轮在 git 里建的分支删掉（`git branch -d` 只删已合并的，删不丢内容；这一步属于常驻许可，不用再问）。
 - 保留合并拓扑是为了防止并行修改同一个文件时出问题：文件不相交时线性提交的信息一样全，但两条线改了同一个文件时，线性重放会静默覆盖掉一边的改动，只有真合并会把冲突报出来。
 - 新克隆后执行一次 `bash scripts/setup-hooks.sh`。
@@ -86,8 +86,8 @@
 ### 前端（仓库根目录）
 
 - `pnpm install`：装依赖，只用 pnpm。装依赖由维护者执行，原因见上面「守则」里关于 store 目录的那条。
-- `pnpm run dev:frontend`：起页面开发服务器。
-- `pnpm run dev:backend`：起接口服务（`127.0.0.1:3001`）。
+- `pnpm run dev:frontend`：启动前端开发服务器。
+- `pnpm run dev:backend`：启动后端接口服务（`127.0.0.1:3001`）。
 - `pnpm lint`：跑 `oxlint`，含类型相关规则。
 - `pnpm fmt`：按 `.oxfmtrc.json` 改格式。
 - `pnpm fmt:check`：只查格式，不改文件。
@@ -96,8 +96,8 @@
 - `pnpm exec tsc --noEmit`：只做类型检查，不产出 `dist/`。
 - `pnpm preview`：预览 `dist/`。
 - `pnpm run deploy`：通过 `scripts/deploy-upload.sh` 把 `dist/` 和 `server/` 同步到部署服务器。
-- 页面开发服务器会把 `/api/...` 转给 3001 端口的接口服务，所以前端只写相对路径。
-- 没有 `pnpm dev`：页面和接口是两个进程，要开两个终端；接口没起来时页面会提示连不上。
+- 前端开发服务器会把 `/api/...` 转发给 3001 端口的后端接口服务，所以前端只写相对路径。
+- 没有 `pnpm dev`：前端与后端是两个独立进程，需在两个终端分别启动；后端服务未启动时页面会提示无法连接到服务器。
 - `pnpm test` 只输出一句「本项目不使用测试框架，见 AGENTS.md」并正常退出（退出码 0），仓库没有测试框架。
 
 后端的命令在 [server/AGENTS.md](server/AGENTS.md) 的「常用指令」一节。
