@@ -13,6 +13,7 @@ from uuid import UUID
 from fastapi import APIRouter, Cookie, HTTPException, Response, status
 from fastapi.responses import StreamingResponse
 
+from server import attachment as attachment_store
 from server import chat_log
 from server.history import records_cache
 from server.log import set_turn_context
@@ -32,7 +33,7 @@ from server.streaming.sse import empty_sse, sse_stream
 from server.streaming.turn import log_turn_summary, record_stopped_round, relay_turn
 from server.turn_status import ABORTED
 from server.types import ChatRequest
-from server.upstream import FastGPT, require_client
+from server.upstream import FastGPT, FastGPTUploadError, require_client
 
 logger = logging.getLogger("server.routes.chat")
 
@@ -73,11 +74,12 @@ async def chat(
     set_turn_context(turn_id)
     # INFO 仅记录脱敏元数据；完整请求 JSON 仅在 DEBUG=1 时输出（请求体不含 cookie）。
     logger.info(
-        "对话请求 chat_id=%s turn_id=%s retry_of=%s message_len=%d",
+        "对话请求 chat_id=%s turn_id=%s retry_of=%s message_len=%d attachments=%d",
         body.chat_id,
         turn_id,
         body.retry_of,
         len(body.message),
+        len(body.attachment_ids),
     )
     logger.debug("对话请求全文 %s", body.model_dump_json(by_alias=True))
 
@@ -95,12 +97,42 @@ async def chat(
             empty_sse(), media_type="text/event-stream", headers=SSE_HEADERS
         )
 
+    # 在抢占 Redis 轮次锁前先校验附件归属与可用性，避免非法附件参数遗留占用状态。
+    try:
+        (
+            upstream_attachments,
+            api_attachments,
+        ) = await attachment_store.prepare_turn_attachments(
+            session_id=body.chat_id,
+            turn_id=body.turn_id,
+            retry_of=body.retry_of,
+            attachment_ids=body.attachment_ids,
+            fastgpt=fastgpt,
+        )
+    except FastGPTUploadError:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            "文件上传服务暂时不可用，请稍后重试",
+        ) from None
+
     # 单会话并发互斥控制：通过 claim_round 单步原子完成活跃轮次检查与新轮次状态登记，
     # 消除先读后写两步操作间的竞态窗口，防止同一会话同时启动两个不同编号的生成轮次。
     # 若抢占失败（已有活跃轮次，或在残留状态自愈裁决中未赢得本轮）则返回 HTTP 409；
     # Redis 不可用时按 claim_round 的可用性策略降级放行。
-    if not await claim_round(body.chat_id, turn_id, body.message):
+    if not await claim_round(body.chat_id, turn_id, body.message, api_attachments):
         raise HTTPException(status.HTTP_409_CONFLICT, _ROUND_BUSY)
+
+    try:
+        await asyncio.to_thread(
+            attachment_store.commit_turn_attachments,
+            session_id=body.chat_id,
+            turn_id=body.turn_id,
+            retry_of=body.retry_of,
+            attachment_ids=body.attachment_ids,
+        )
+    except BaseException:
+        await discard_reply(body.chat_id)
+        raise
 
     if await stop_requested(body.chat_id, turn_id):
         # 停止请求先于对话请求到达服务端：不再向上游发起生成。
@@ -151,7 +183,14 @@ async def chat(
     relay.account_id = account_id
     relay.turn_id = turn_id
     task = asyncio.create_task(
-        relay_turn(body.chat_id, body.message, turn_id, relay, fastgpt)
+        relay_turn(
+            body.chat_id,
+            body.message,
+            turn_id,
+            relay,
+            fastgpt,
+            upstream_attachments,
+        )
     )
     running.setdefault(body.chat_id, set()).add(task)
     task.add_done_callback(lambda finished: forget(body.chat_id, finished))

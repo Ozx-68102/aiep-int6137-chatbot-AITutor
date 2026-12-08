@@ -1,6 +1,15 @@
 """路由层：每个模块一个 APIRouter，app.py 统一挂载。"""
 
-from server.routes import admin, auth, chat, events, profile, sessions, status
+from server.routes import (
+    admin,
+    attachments,
+    auth,
+    chat,
+    events,
+    profile,
+    sessions,
+    status,
+)
 
 routers = [
     auth.router,
@@ -9,6 +18,7 @@ routers = [
     status.router,
     events.router,
     sessions.router,
+    attachments.router,
     chat.router,
 ]
 

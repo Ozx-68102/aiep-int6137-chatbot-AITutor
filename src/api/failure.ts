@@ -14,6 +14,7 @@ const statusCopy: Partial<Record<number, keyof Messages>> = {
   403: 'forbidden',
   404: 'notFound',
   408: 'requestTimeout',
+  413: 'fileTooLarge',
   422: 'validationFailed',
   429: 'rateLimited',
   500: 'serverError',

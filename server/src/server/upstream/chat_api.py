@@ -7,7 +7,7 @@ is_generating（查询上游会话生成锁状态）三个方法。
 
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from uuid import UUID
 
 import httpx2
@@ -17,6 +17,7 @@ from server.upstream.parsing import (
     FastGPTError,
     ProgressEvent,
     StreamDone,
+    UpstreamAttachment,
     _piece,
     _progress_event,
     _read_body,
@@ -51,7 +52,35 @@ class ChatApiMixin:
         chat_id: UUID,
         message: str,
         turn_id: str,
+        attachments: Sequence[UpstreamAttachment] = (),
     ) -> AsyncIterator[str | StreamDone | ProgressEvent]:
+        user_content: object
+        if not attachments:
+            user_content = message
+        else:
+            parts: list[dict[str, object]] = []
+            for item in attachments:
+                if item.kind == "image":
+                    parts.append(
+                        {
+                            "type": "image_url",
+                            "key": item.key,
+                            "image_url": {"url": ""},
+                        }
+                    )
+                else:
+                    parts.append(
+                        {
+                            "type": "file_url",
+                            "name": item.name,
+                            "url": "",
+                            "key": item.key,
+                        }
+                    )
+            if message != "":
+                parts.append({"type": "text", "text": message})
+            user_content = parts
+
         payload = {
             "appId": self._app_id,
             "chatId": str(chat_id),
@@ -63,14 +92,15 @@ class ChatApiMixin:
             # 将本服务分配的轮次编号作为 responseChatItemId 传给 FastGPT 保存，
             # 使上游历史中的助手回复直接携带该编号，便于刷新页面或归档核对时精确关联。
             "responseChatItemId": turn_id,
-            "messages": [{"role": "user", "content": message}],
+            "messages": [{"role": "user", "content": user_content}],
         }
         # INFO 仅记元数据；完整请求体仅在 DEBUG 下输出（请求头中的密钥绝不记入日志）。
         logger.info(
-            "FastGPT 请求 chat_id=%s turn_id=%s message_len=%d",
+            "FastGPT 请求 chat_id=%s turn_id=%s message_len=%d attachments=%d",
             chat_id,
             turn_id,
             len(message),
+            len(attachments),
         )
         logger.debug("FastGPT 请求全文 %s", _json(payload))
         try:

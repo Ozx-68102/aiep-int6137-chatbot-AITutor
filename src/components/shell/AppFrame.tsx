@@ -13,7 +13,7 @@ import type {useSessionActions} from '../../hooks/use-session-actions.ts';
 import type {useTurnEngine} from '../../hooks/use-turn-engine.ts';
 import type {Messages} from '../../i18n/index.ts';
 import {SELF_CHANGE_PWD} from '../../session/paths.ts';
-import type {Session} from '../../type/chat.ts';
+import type {ChatAttachment, DraftAttachment, Session} from '../../type/chat.ts';
 import {htmlLang, type Locale} from '../../type/locale.ts';
 import {ChatMain} from '../chat/ChatMain.tsx';
 import type {WarningItem} from '../chat/WarningBox.tsx';
@@ -41,6 +41,8 @@ type AppFrameProps = {
   activePending: boolean;
   progressText: string | undefined;
   draft: string;
+  draftFiles: readonly DraftAttachment[];
+  uploading: boolean;
   inputLocked: boolean;
   sendLocked: boolean;
   confirmLogout: boolean;
@@ -65,6 +67,15 @@ type AppFrameProps = {
   showToast: (message: string) => void;
   updateSession: (sessionId: string, change: (session: Session) => Session) => void;
   handleDraft: (value: string) => void;
+  addDraftFiles: (files: readonly File[]) => void;
+  removeDraftFile: (localId: string) => void;
+  validateEditFiles: (files: readonly File[], existingCount: number) => DraftAttachment[];
+  submitEditResend: (
+    turnId: string,
+    editedText: string,
+    keptAttachments: readonly ChatAttachment[],
+    newFiles: readonly DraftAttachment[],
+  ) => Promise<boolean>;
   submitMessage: (event: SubmitEvent<HTMLFormElement>) => void;
   submitLogin: (
     usernameValue: string,
@@ -103,6 +114,8 @@ export function AppFrame({
   activePending,
   progressText,
   draft,
+  draftFiles,
+  uploading,
   inputLocked,
   sendLocked,
   confirmLogout,
@@ -127,6 +140,10 @@ export function AppFrame({
   showToast,
   updateSession,
   handleDraft,
+  addDraftFiles,
+  removeDraftFile,
+  validateEditFiles,
+  submitEditResend,
   submitMessage,
   submitLogin,
   signOut,
@@ -191,12 +208,17 @@ export function AppFrame({
         onPresentEnd={engine.endPresent}
         progressText={progressText}
         draft={draft}
+        draftFiles={draftFiles}
+        uploading={uploading}
         inputLocked={inputLocked}
         sendLocked={sendLocked}
         onWaitHint={() => {
           showToast(text.waitForReply);
         }}
         onDraft={handleDraft}
+        onAddFiles={addDraftFiles}
+        onRemoveDraftFile={removeDraftFile}
+        onValidateEditFiles={validateEditFiles}
         onSubmit={submitMessage}
         onStop={() => {
           if (active) {
@@ -208,11 +230,7 @@ export function AppFrame({
             void engine.retryTurn(active.id, turnId);
           }
         }}
-        onEditResend={(turnId, text) => {
-          if (active) {
-            void engine.retryTurn(active.id, turnId, text);
-          }
-        }}
+        onEditResend={submitEditResend}
         onFeedback={async (turnId, feedback) => {
           if (!active) {
             return;

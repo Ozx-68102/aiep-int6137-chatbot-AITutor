@@ -14,19 +14,28 @@ from server.settings import load_settings
 from server.types import Settings, empty_fastgpt_fields
 from server.upstream.chat_api import ChatApiMixin
 from server.upstream.feedback_api import FeedbackApiMixin
+from server.upstream.file_api import FileApiMixin
 from server.upstream.history_api import HistoryApiMixin
 
 logger = logging.getLogger("server.upstream")
 
 
-class FastGPT(ChatApiMixin, HistoryApiMixin, FeedbackApiMixin):
-    def __init__(self, client: httpx2.AsyncClient, base_url: str, app_id: str) -> None:
+class FastGPT(ChatApiMixin, FileApiMixin, HistoryApiMixin, FeedbackApiMixin):
+    def __init__(
+        self,
+        client: httpx2.AsyncClient,
+        upload_client: httpx2.AsyncClient,
+        base_url: str,
+        app_id: str,
+    ) -> None:
         self._client = client
+        self._upload_client = upload_client
         self._base_url = base_url
         self._app_id = app_id
 
     async def aclose(self) -> None:
         await self._client.aclose()
+        await self._upload_client.aclose()
 
 
 def open_fastgpt(settings: Settings) -> FastGPT | None:
@@ -42,7 +51,14 @@ def open_fastgpt(settings: Settings) -> FastGPT | None:
             "Authorization": f"Bearer {settings.fastgpt_api_key.get_secret_value()}",
         },
     )
-    return FastGPT(client, settings.fastgpt_base_url, settings.fastgpt_app_id)
+    # 文件直传与分片上传使用独立客户端：不附带 API Key 请求头（凭一次性上传短链鉴权），
+    # 并放宽单次分片或直传的读写超时以适配大文件传输。
+    upload_client = httpx2.AsyncClient(
+        timeout=httpx2.Timeout(10.0, read=180.0, write=180.0),
+    )
+    return FastGPT(
+        client, upload_client, settings.fastgpt_base_url, settings.fastgpt_app_id
+    )
 
 
 _client: FastGPT | None = None

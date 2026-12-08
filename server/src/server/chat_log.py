@@ -18,8 +18,10 @@ from sqlalchemy import CursorResult, delete, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from server.db import ChatMessage, db_session
+from server import attachment as attachment_store
+from server.db import ChatAttachment, ChatMessage, db_session
 from server.turn_status import ABORTED, COMPLETED, FAILED, STREAMING
+from server.types import AttachmentItem
 from server.upstream import ChatRecord
 
 logger = logging.getLogger("server.chat_log")
@@ -39,6 +41,7 @@ class StoredMessage:
     # 会话内的递增消息序号，供诊断工具（server.turn_dump）按序对齐输出。
     seq: int
     feedback: FeedbackValue | None = None
+    attachments: tuple[AttachmentItem, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -197,6 +200,38 @@ def read_messages(session_id: UUID) -> list[StoredMessage]:
             .where(ChatMessage.session_id == session_id)
             .order_by(ChatMessage.seq)
         ).all()
+        attachment_rows = session.execute(
+            select(
+                ChatAttachment.id,
+                ChatAttachment.turn_id,
+                ChatAttachment.kind,
+                ChatAttachment.name,
+                ChatAttachment.content_type,
+                ChatAttachment.size_bytes,
+            )
+            .where(
+                ChatAttachment.session_id == session_id,
+                ChatAttachment.turn_id.is_not(None),
+                ChatAttachment.upstream_key != "",
+            )
+            .order_by(ChatAttachment.position, ChatAttachment.created_at)
+        ).all()
+        by_turn: dict[str, list[AttachmentItem]] = {}
+        for att_id, att_turn, att_kind, att_name, att_type, att_size in attachment_rows:
+            if att_turn is None:
+                continue
+            kind: attachment_store.AttachmentKind = (
+                "image" if att_kind == "image" else "document"
+            )
+            by_turn.setdefault(str(att_turn), []).append(
+                attachment_store.attachment_item(
+                    attachment_id=att_id,
+                    name=att_name,
+                    kind=kind,
+                    content_type=att_type,
+                    size_bytes=att_size,
+                )
+            )
         # 在 SQLAlchemy Session 关闭前提取属性构造值对象，避免会话关闭后访问属性报错。
         return [
             StoredMessage(
@@ -207,6 +242,11 @@ def read_messages(session_id: UUID) -> list[StoredMessage]:
                 status=row.status,
                 seq=row.seq,
                 feedback=_feedback_of(row.feedback),
+                attachments=(
+                    tuple(by_turn.get(str(row.turn_id), ()))
+                    if row.role == ROLE_USER
+                    else ()
+                ),
             )
             for row in rows
         ]

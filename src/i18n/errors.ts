@@ -23,6 +23,7 @@ const zhCN = {
   serverError: '服务器发生错误，请稍后重试',
   upstreamError: '对话服务暂时异常，请稍后重试',
   responseUnexpected: '服务器响应格式异常，请稍后重试或刷新页面',
+  fileTooLarge: '单个文件大小不能超过 500 MB',
 };
 
 export type ErrorsCopy = typeof zhCN;
@@ -40,6 +41,7 @@ const zhTW: ErrorsCopy = {
   serverError: '伺服器發生錯誤，請稍後重試',
   upstreamError: '對話服務暫時異常，請稍後重試',
   responseUnexpected: '伺服器回應格式異常，請稍後重試或重新整理頁面',
+  fileTooLarge: '單個檔案大小不能超過 500 MB',
 };
 
 const en: ErrorsCopy = {
@@ -57,6 +59,7 @@ const en: ErrorsCopy = {
   upstreamError: 'The upstream service encountered an error. Please try again later.',
   responseUnexpected:
     'Unexpected response from the server. Please try again later or reload the page.',
+  fileTooLarge: 'Each file must not exceed 500 MB.',
 };
 
 export const errors: Record<Locale, ErrorsCopy> = {'zh-CN': zhCN, 'zh-TW': zhTW, en};

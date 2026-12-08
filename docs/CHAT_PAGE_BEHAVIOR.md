@@ -71,8 +71,17 @@ SSE 帧协议与后端轮次状态见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROT
 
 - 底部主提问框与气泡原地编辑框均设 `maxLength={8000}`，与后端 `ChatRequest.message` 的 `Field(max_length=8000)` 一致；超长请求由后端返回一句中文 422 提示，不做静默截断。
 - 提问框为自动随行数增高的 `textarea`，`Enter` 发送、`Shift+Enter` 换行，并检查 `isComposing` 防止中文输入法选词回车误发。
-- 回答生成期间（`pending`）输入框保持可编辑（仅在创建新会话请求进行中或处于会话过期锁定状态时才设 `inputLocked`），方便用户提前输入下一句追问并自动写入当前会话草稿。`pending` 期间若输入框为空，右侧显示停止按钮；一旦输入了非空白字符，停止按钮切换为禁用态的发送按钮，外层包装 `span` 在鼠标悬停时显示提示「请等待 AI 回答完毕」（`waitForReply` 三语词条；触屏设备点按外层或此时按 `Enter` 键则弹出同文案顶部 Toast）；把框内文字删空后停止按钮立即恢复。
+- 回答生成期间（`pending`）输入框保持可编辑（仅在创建新会话、上传附件请求进行中或处于会话过期锁定状态时才设 `inputLocked`），方便用户提前输入下一句追问或暂存下一轮附件。`pending` 期间若输入框无文字且无待发附件，右侧显示停止按钮；一旦输入了非空白字符或添加了待发附件，停止按钮切换为禁用态的发送按钮，外层包装 `span` 在鼠标悬停时显示提示「请等待 AI 回答完毕」（`waitForReply` 三语词条；触屏设备点按外层或此时按 `Enter` 键则弹出同文案顶部 Toast）；清空输入与待发附件后停止按钮立即恢复。
 - 底部输入栏的 `padding-bottom` 取 `max(1rem, env(safe-area-inset-bottom))`，配合 [index.html](../index.html) 的 `viewport-fit=cover` 避开手机底部安全区圆角；聊天气泡在窄屏下最大宽度为容器的 `85%`，`md` 断点及以上上限 `600px`（[message-class.ts](../src/components/chat/message-class.ts)）；输入框字号固定 `text-base`（16px），防止 iOS Safari 聚焦时自动放大页面。
+
+### 图片与文件上传暂存与预览
+
+聊天输入栏左侧与消息原地编辑框内均提供附件选择入口，并支持直接在文本框内按 `Ctrl+V` / `Cmd+V` 粘贴剪贴板截图（[attachment-rules.ts](../src/session/attachment-rules.ts)、[AttachmentStrip.tsx](../src/components/chat/AttachmentStrip.tsx)、[ImagePreviewModal.tsx](../src/components/chat/ImagePreviewModal.tsx)）：
+
+- **按会话隔离的前端内存暂存**：选定或粘贴的文件在发送前仅保存在当前活跃会话（新建对话使用独立键 `__new__`）的内存字典中，不写入 `localStorage` 或 `sessionStorage`。切换会话或点击「创建新对话」时仅展示目标会话自身的待发列表，互不串用；刷新或关闭网页后暂存文件自然清空，删除会话或退出登录时同步释放本地 `URL.createObjectURL` 预览地址。
+- **发送时才触发建会话与上传**：选文件当下不提前请求服务端建空会话。点击发送（允许仅传附件不填文字，此时新建会话默认取首个附件文件名作为会话标题）时：若处于新建对话，先创建会话并将待发列表迁移至新会话键下，再逐个调用上传接口获取持久化元数据，最后携带 `attachmentIds` 发起 `POST /api/chat`；若上传中途失败，已输入的文字和待发附件保留在当前输入框中，错误原因展示在输入区分隔线上方的白底黑字警示框内，移除问题文件后即可继续发送。
+- **图片常显缩略图与点击预览、文档胶囊与悬停移除**：无论在输入区上方、编辑框上方还是已发送的用户提问气泡内，图片始终渲染低分辨率缩略图（待发阶段使用本地 `blob:` 地址，历史消息加载 `/api/attachments/{id}/thumbnail`），点击缩略图即通过 `Modal` 外壳打开高清原图预览弹窗；文档渲染为带文件图标、文件名与大小的文件胶囊，不支持点击预览。在待发区与消息编辑模式下，鼠标悬停在图片缩略图或文档胶囊上时右上角浮现 `×` 移除按钮（触屏无悬停设备常显可点），已发送的历史消息气泡不显示移除按钮。
+- **粘贴剪贴板截图过滤**：监听文本框 `onPaste` 时，若剪贴板同时含有 `text/html` 与非空 `text/plain`（例如从网页或表格复制的一段富文本，浏览器附带了选区渲染图），保持原生文字粘贴行为而不误判为图片附件；纯截图或复制的本地文件则提取为待发附件，无文件名的截图自动按时间戳生成 `screenshot-YYYYMMDD-HHmmss.png` 文件名。
 
 ## 未发送内容缓存与按会话草稿
 
@@ -100,7 +109,7 @@ SSE 帧协议与后端轮次状态见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROT
 ## 超时与重试
 
 - [http.ts](../src/api/http.ts) 与 [failure.ts](../src/api/failure.ts) 将请求异常分为两类：请求未发出、网络断开、请求超时，或收到非 2xx 响应且响应体无法解析出 JSON `detail`（如网关 502 HTML 错误页），归为传输与服务不可达错误，显示「无法连接到服务器」警示横幅；服务器返回了 HTTP 响应（如 200）但正文并非合法 JSON 或字段结构不符合接口约定，则归为响应格式错误，保留真实 HTTP 状态码，单独提示「服务器响应格式异常，请稍后重试或刷新页面」，且不显示连接中断横幅。只有纯传输失败才会触发自动重试。
-- 普通 JSON 接口请求超时为 15 秒；`FormData`（头像上传）超时放宽为 60 秒（均使用 `AbortSignal.timeout`，超时归入 `TransportError`）。
+- 普通 JSON 接口请求超时为 15 秒；`FormData`（头像上传）超时为 60 秒；对话附件上传（[attachments.ts](../src/api/attachments.ts)，最大支持 500 MB）单独设置 15 分钟超时（均使用 `AbortSignal.timeout`，超时归入 `TransportError`）。
 - `/api/chat` 流式请求不设整轮总时长上限，改为在 [chat.ts](../src/api/chat.ts) 的读取循环里维护一个 60 秒空闲定时器，每收到任意底层字节（包括后端每 15 秒发出的 `: ping` 心跳帧）就重置计时。连续 60 秒无任何字节到达（如移动网络切换导致的半开连接）时前端主动中止读取，已收到过正文则转入 `/partial` 续传核对，未收到正文则探测该轮在服务端的状态。
 - 只有幂等的 `GET` 请求默认开启传输失败自动重试（最多 4 次，间隔 300 毫秒）；`POST`、`PATCH`、`DELETE`（登录、建会话、发消息、停止、改名、置顶）默认只发一次，防止网络抖动造成重复创建或状态翻转，除非调用点显式传入 `retry: true`。
 

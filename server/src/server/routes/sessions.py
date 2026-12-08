@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from server import chat_log
-from server.db import Account, ChatMessage, ChatSession, db_session
+from server.db import Account, ChatAttachment, ChatMessage, ChatSession, db_session
 from server.history import backfill_session, merge_current_turn
 from server.log import set_turn_context
 from server.reply_store import (
@@ -236,6 +236,7 @@ async def read_session_partial(
         text=partial.text,
         turn_id=partial.turn_id,
         question=partial.question,
+        attachments=list(partial.attachments),
     )
 
 
@@ -328,7 +329,12 @@ def _delete_session_row(
         )
         if not isinstance(chat_session, ChatSession):
             return "missing"
-        # 先删除存在外键依赖的关联消息行，再删除会话行。
+        # 先删除存在外键依赖的关联附件与消息行，再删除会话行（分块随附件级联删除）。
+        session.execute(
+            delete(ChatAttachment)
+            .where(ChatAttachment.session_id == session_id)
+            .execution_options(synchronize_session=False)
+        )
         session.execute(delete(ChatMessage).where(ChatMessage.session_id == session_id))
         session.delete(chat_session)
         return "deleted"

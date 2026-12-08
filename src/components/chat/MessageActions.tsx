@@ -100,10 +100,10 @@ export function MessageActions({
     },
     [],
   );
-  // 复制能力判定：所有轮次的用户提问均复制原始文本；正常完成的助手回答复制过滤掉内嵌图片与
+  // 复制能力判定：带文字的用户提问复制原始文本（纯附件无文字提问不显示复制按钮）；正常完成的助手回答复制过滤掉内嵌图片与
   // echarts 图表代码块后的 Markdown 可见文本（见 message-body.ts 的 copyableText，不序列化渲染后的 DOM）；
   // 失败或已停止的助手回答不展示悬停操作区（见 docs/MESSAGE_ACTIONS.md）。
-  const canCopy = message.role === 'user' || (!failed && !stopped);
+  const canCopy = message.role === 'user' ? message.text !== '' : !failed && !stopped;
   // 点赞与点踩仅在正常完成的助手回答且 message.turnId 存在时展示：失败或已停止的回答不提供评价，
   // 从上游历史回填的早期消息若缺少本地 turnId，无法映射至上游 responseChatItemId，因此隐藏反馈按钮。
   const showFeedback =

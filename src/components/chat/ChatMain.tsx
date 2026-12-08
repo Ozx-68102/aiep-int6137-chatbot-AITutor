@@ -1,12 +1,22 @@
-import {ArrowDown, CircleStop, PanelLeftOpen, Send} from 'lucide-react';
-import {type SubmitEvent, useEffect, useRef, useState} from 'react';
+import {ArrowDown, CircleStop, PanelLeftOpen, Paperclip, Send} from 'lucide-react';
+import {type ClipboardEvent, type SubmitEvent, useEffect, useRef, useState} from 'react';
 import type {FeedbackValue} from '../../api/feedback.ts';
 import {translations} from '../../i18n/index.ts';
+import {
+  ATTACHMENT_ACCEPT,
+  displayFromDraft,
+  displayFromSaved,
+  filesFromClipboard,
+  MAX_TURN_ATTACHMENTS,
+  revokeDraftAttachments,
+} from '../../session/attachment-rules.ts';
 import {sessionTitle} from '../../session/empty.ts';
 import {visibleText, waitingForText} from '../../session/text.ts';
-import type {Session} from '../../type/chat.ts';
+import type {ChatAttachment, DraftAttachment, Session} from '../../type/chat.ts';
 import {htmlLang, type Locale} from '../../type/locale.ts';
+import {AttachmentStrip} from './AttachmentStrip.tsx';
 import {BubbleBoundary} from './BubbleBoundary.tsx';
+import {ImagePreviewModal, type PreviewTarget} from './ImagePreviewModal.tsx';
 import {degradedText} from './message-body.ts';
 import {bubbleClass} from './message-class.ts';
 import {MessageActions} from './MessageActions.tsx';
@@ -15,8 +25,15 @@ import {TypewriterText} from './TypewriterText.tsx';
 import {WarningBox, type WarningItem} from './WarningBox.tsx';
 import {WELCOME_TEXT} from './welcome-text.ts';
 
-/** 当前处于编辑状态的用户消息：包含消息 id、轮次编号与输入框当前文本。 */
-type EditingState = {messageId: string; turnId: string; text: string};
+/** 当前处于编辑状态的用户消息：包含文本、保留的原附件列表、新增的本地暂存附件及提交加载态。 */
+type EditingState = {
+  messageId: string;
+  turnId: string;
+  text: string;
+  keptAttachments: ChatAttachment[];
+  newFiles: DraftAttachment[];
+  submitting: boolean;
+};
 
 export function ChatMain({
   locale,
@@ -31,10 +48,15 @@ export function ChatMain({
   onPresentEnd,
   progressText,
   draft,
+  draftFiles,
+  uploading,
   inputLocked,
   sendLocked,
   onWaitHint,
   onDraft,
+  onAddFiles,
+  onRemoveDraftFile,
+  onValidateEditFiles,
   onSubmit,
   onStop,
   onRetry,
@@ -55,15 +77,25 @@ export function ChatMain({
   onPresentEnd: (id: string) => void;
   progressText: string | undefined;
   draft: string;
+  draftFiles: readonly DraftAttachment[];
+  uploading: boolean;
   inputLocked: boolean;
   sendLocked: boolean;
   /** 回答生成期间尝试发送时的轻提示回调，供触屏点击禁用发送按钮或按回车时触发。 */
   onWaitHint: () => void;
   onDraft: (value: string) => void;
+  onAddFiles: (files: readonly File[]) => void;
+  onRemoveDraftFile: (localId: string) => void;
+  onValidateEditFiles: (files: readonly File[], existingCount: number) => DraftAttachment[];
   onSubmit: (event: SubmitEvent<HTMLFormElement>) => void;
   onStop: () => void;
   onRetry: (turnId: string) => void;
-  onEditResend: (turnId: string, text: string) => void;
+  onEditResend: (
+    turnId: string,
+    text: string,
+    keptAttachments: readonly ChatAttachment[],
+    newFiles: readonly DraftAttachment[],
+  ) => Promise<boolean>;
   onFeedback: (turnId: string, feedback: FeedbackValue) => Promise<void>;
 }) {
   const text = translations[locale];
@@ -73,6 +105,10 @@ export function ChatMain({
   const [atBottom, setAtBottom] = useState(true);
   // 同步保存 atBottom 的最新值，供打字机定时回调 handleReveal 读取，避免闭包读取旧状态。
   const atBottomRef = useRef(true);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const editFileInputRef = useRef<HTMLInputElement>(null);
 
   function handleScroll() {
     const el = scrollRef.current;
@@ -118,9 +154,20 @@ export function ChatMain({
     el.style.height = `${el.scrollHeight}px`;
   }, [draft]);
 
-  // 消息编辑状态：将最后一轮用户提问原地替换为多行编辑框（见 docs/MESSAGE_ACTIONS.md）。
-  // 切换会话时上层通过 key 重新挂载 ChatMain，未提交的编辑状态随之清空。
+  // 消息编辑状态：将最后一轮用户提问原地替换为多行编辑框与附件编辑区（见 docs/MESSAGE_ACTIONS.md）。
+  // 切换会话时上层通过 key 重新挂载 ChatMain，未提交的编辑状态随之清空并通过清理函数释放 blob URL。
   const [editing, setEditing] = useState<EditingState | null>(null);
+  const editingFilesRef = useRef<readonly DraftAttachment[]>([]);
+  useEffect(() => {
+    editingFilesRef.current = editing?.newFiles ?? [];
+  });
+  useEffect(
+    () => () => {
+      revokeDraftAttachments(editingFilesRef.current);
+    },
+    [],
+  );
+
   const editAreaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const el = editAreaRef.current;
@@ -141,7 +188,14 @@ export function ChatMain({
       return;
     }
     el.scrollTop = el.scrollHeight;
-  }, [atBottom, active?.messages, editing?.text]);
+  }, [
+    atBottom,
+    active?.messages,
+    editing?.text,
+    editing?.keptAttachments.length,
+    editing?.newFiles.length,
+  ]);
+
   let lastUserMessageId: string | null = null;
   for (let index = chatMessages.length - 1; index >= 0; index -= 1) {
     const message = chatMessages[index];
@@ -150,18 +204,87 @@ export function ChatMain({
       break;
     }
   }
-  function submitEdit() {
-    if (editing === null || editing.text.trim() === '' || pending) {
+
+  function cancelEditing() {
+    if (editing !== null) {
+      revokeDraftAttachments(editing.newFiles);
+    }
+    setEditing(null);
+  }
+
+  function addFilesToEditing(files: readonly File[]) {
+    if (editing === null || editing.submitting || files.length === 0) {
       return;
     }
-    onEditResend(editing.turnId, editing.text);
-    setEditing(null);
+    const existingCount = editing.keptAttachments.length + editing.newFiles.length;
+    const accepted = onValidateEditFiles(files, existingCount);
+    if (accepted.length === 0) {
+      return;
+    }
+    setEditing((current) =>
+      current === null ? null : {...current, newFiles: [...current.newFiles, ...accepted]},
+    );
+  }
+
+  function handleMainPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (inputLocked || uploading) {
+      return;
+    }
+    const pasted = filesFromClipboard(event.clipboardData);
+    if (pasted.length === 0) {
+      return;
+    }
+    event.preventDefault();
+    onAddFiles(pasted);
+  }
+
+  function handleEditPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (editing === null || editing.submitting) {
+      return;
+    }
+    const pasted = filesFromClipboard(event.clipboardData);
+    if (pasted.length === 0) {
+      return;
+    }
+    event.preventDefault();
+    addFilesToEditing(pasted);
+  }
+
+  async function submitEdit() {
+    if (editing === null || editing.submitting || pending) {
+      return;
+    }
+    const hasContent =
+      editing.text.trim() !== '' ||
+      editing.keptAttachments.length > 0 ||
+      editing.newFiles.length > 0;
+    if (!hasContent) {
+      return;
+    }
+    setEditing((current) => (current === null ? null : {...current, submitting: true}));
+    const ok = await onEditResend(
+      editing.turnId,
+      editing.text,
+      editing.keptAttachments,
+      editing.newFiles,
+    );
+    if (ok) {
+      // submitEditResend 成功时已释放 newFiles 的预览 URL。
+      editingFilesRef.current = [];
+      setEditing(null);
+      return;
+    }
+    setEditing((current) => (current === null ? null : {...current, submitting: false}));
   }
 
   // 欢迎语气泡仅在确认无任何消息的会话视图中展示：!active 对应新建对话初始视图，
   // messagesKnown 为真且消息列表为空对应无历史记录的空会话；历史消息加载期间（messagesKnown 为假）不展示，避免加载完成后闪烁。
   const showWelcome = !active || (active.messagesKnown && active.messages.length === 0);
   const welcomeClass = bubbleClass('assistant', false);
+  const hasDraftInput = draft.trim() !== '' || draftFiles.length > 0;
+  const submittingUpload =
+    uploading ||
+    (inputLocked && hasDraftInput && !pending && warnings.every((w) => w.id !== 'session'));
 
   return (
     <main className="flex min-h-0 min-w-0 flex-col bg-white">
@@ -199,7 +322,8 @@ export function ChatMain({
             ? active.messages.map((message) => {
                 const entering = enteringIds.has(message.id);
                 const textShown = visibleText(message.role, message.text);
-                if (textShown === '') {
+                const userAttachments = message.role === 'user' ? (message.attachments ?? []) : [];
+                if (textShown === '' && userAttachments.length === 0) {
                   if (waitingForText(message)) {
                     return (
                       <ThinkingBubble
@@ -285,11 +409,57 @@ export function ChatMain({
                 }
                 const classes = bubbleClass(message.role, entering);
                 if (editing !== null && editing.messageId === message.id) {
-                  // 消息编辑模式：将原气泡替换为高度自适应的多行编辑框，下方提供取消与发送按钮；
-                  // 支持 Enter 提交、Shift+Enter 换行、Esc 取消编辑（见 docs/MESSAGE_ACTIONS.md）。
+                  const editingItems = [
+                    ...editing.keptAttachments.map((item) =>
+                      displayFromSaved(item, () => {
+                        setEditing((current) =>
+                          current === null
+                            ? null
+                            : {
+                                ...current,
+                                keptAttachments: current.keptAttachments.filter(
+                                  (entry) => entry.id !== item.id,
+                                ),
+                              },
+                        );
+                      }),
+                    ),
+                    ...editing.newFiles.map((item) =>
+                      displayFromDraft(item, () => {
+                        revokeDraftAttachments([item]);
+                        setEditing((current) =>
+                          current === null
+                            ? null
+                            : {
+                                ...current,
+                                newFiles: current.newFiles.filter(
+                                  (entry) => entry.localId !== item.localId,
+                                ),
+                              },
+                        );
+                      }),
+                    ),
+                  ];
+                  const canSubmitEdit =
+                    (editing.text.trim() !== '' || editingItems.length > 0) &&
+                    !pending &&
+                    !editing.submitting;
+                  // 消息编辑模式：将原气泡替换为带附件区的自适应多行编辑框，下方提供添加文件、取消与发送按钮；
+                  // 支持粘贴截图、Enter 提交、Shift+Enter 换行、Esc 取消编辑（见 docs/MESSAGE_ACTIONS.md）。
                   return (
                     <div key={message.id} className={classes.wrap}>
                       <div className="w-full max-w-[600px]">
+                        {editingItems.length > 0 ? (
+                          <div className="mb-2.5">
+                            <AttachmentStrip
+                              items={editingItems}
+                              disabled={editing.submitting}
+                              removeLabel={text.removeAttachment}
+                              previewLabel={text.previewImage}
+                              onPreview={setPreviewTarget}
+                            />
+                          </div>
+                        ) : null}
                         <textarea
                           ref={editAreaRef}
                           autoFocus
@@ -297,18 +467,20 @@ export function ChatMain({
                           rows={2}
                           maxLength={8000}
                           value={editing.text}
+                          disabled={editing.submitting}
                           aria-label={text.edit}
+                          onPaste={handleEditPaste}
                           onChange={(event) =>
-                            setEditing({
-                              messageId: message.id,
-                              turnId: editing.turnId,
-                              text: event.target.value,
-                            })
+                            setEditing((current) =>
+                              current === null ? null : {...current, text: event.target.value},
+                            )
                           }
                           onKeyDown={(event) => {
                             if (event.key === 'Escape') {
                               event.preventDefault();
-                              setEditing(null);
+                              if (!editing.submitting) {
+                                cancelEditing();
+                              }
                               return;
                             }
                             if (
@@ -317,26 +489,68 @@ export function ChatMain({
                               !event.nativeEvent.isComposing
                             ) {
                               event.preventDefault();
-                              submitEdit();
+                              void submitEdit();
                             }
                           }}
                         />
-                        <div className="mt-2 flex justify-end gap-2">
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => setEditing(null)}
-                          >
-                            {text.cancel}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            disabled={editing.text.trim() === '' || pending}
-                            onClick={submitEdit}
-                          >
-                            {text.send}
-                          </button>
+                        <div className="mt-2 flex items-center justify-between gap-2">
+                          <div>
+                            <input
+                              ref={editFileInputRef}
+                              type="file"
+                              multiple
+                              accept={ATTACHMENT_ACCEPT}
+                              className="hidden"
+                              tabIndex={-1}
+                              onChange={(event) => {
+                                const picked = event.target.files
+                                  ? Array.from(event.target.files)
+                                  : [];
+                                event.target.value = '';
+                                addFilesToEditing(picked);
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-square btn-sm"
+                              aria-label={text.attachFile}
+                              title={text.attachFile}
+                              disabled={
+                                editing.submitting || editingItems.length >= MAX_TURN_ATTACHMENTS
+                              }
+                              onClick={() => {
+                                editFileInputRef.current?.click();
+                              }}
+                            >
+                              <Paperclip className="size-4" aria-hidden="true" />
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={editing.submitting}
+                              onClick={cancelEditing}
+                            >
+                              {text.cancel}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={!canSubmitEdit}
+                              onClick={() => {
+                                void submitEdit();
+                              }}
+                            >
+                              {editing.submitting ? (
+                                <span
+                                  className="loading loading-spinner loading-xs"
+                                  aria-hidden="true"
+                                />
+                              ) : null}
+                              {text.send}
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -348,13 +562,26 @@ export function ChatMain({
                 return (
                   <div key={message.id} className={`${classes.wrap} group`}>
                     <BubbleBoundary fallbackText={textShown}>
-                      <p
+                      <div
                         lang={message.locale ? htmlLang[message.locale] : undefined}
                         className={classes.bubble}
                         onAnimationEnd={() => onAnimationEnd(message.id)}
                       >
-                        {textShown}
-                      </p>
+                        {userAttachments.length > 0 ? (
+                          <AttachmentStrip
+                            items={userAttachments.map((item) => displayFromSaved(item))}
+                            inBubble
+                            removeLabel={text.removeAttachment}
+                            previewLabel={text.previewImage}
+                            onPreview={setPreviewTarget}
+                          />
+                        ) : null}
+                        {textShown !== '' ? (
+                          <div className={userAttachments.length > 0 ? 'mt-2' : undefined}>
+                            {textShown}
+                          </div>
+                        ) : null}
+                      </div>
                     </BubbleBoundary>
                     <MessageActions
                       message={message}
@@ -368,12 +595,19 @@ export function ChatMain({
                       editLabel={text.edit}
                       onEdit={
                         canEdit
-                          ? () =>
+                          ? () => {
+                              if (editing !== null) {
+                                revokeDraftAttachments(editing.newFiles);
+                              }
                               setEditing({
                                 messageId: message.id,
                                 turnId: message.turnId ?? '',
                                 text: message.text,
-                              })
+                                keptAttachments: [...userAttachments],
+                                newFiles: [],
+                                submitting: false,
+                              });
+                            }
                           : undefined
                       }
                     />
@@ -423,7 +657,45 @@ export function ChatMain({
       {/* 底部输入栏：padding-bottom 取 max(1rem, env(safe-area-inset-bottom))，
           适配移动端底部安全区域（依赖 index.html 中 viewport meta 的 viewport-fit=cover）。 */}
       <div className="border-t border-stone-300 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        {draftFiles.length > 0 ? (
+          <div className="mb-2.5">
+            <AttachmentStrip
+              items={draftFiles.map((item) =>
+                displayFromDraft(item, () => onRemoveDraftFile(item.localId)),
+              )}
+              disabled={inputLocked || uploading}
+              removeLabel={text.removeAttachment}
+              previewLabel={text.previewImage}
+              onPreview={setPreviewTarget}
+            />
+          </div>
+        ) : null}
         <form ref={formRef} className="flex items-end gap-2" onSubmit={onSubmit}>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept={ATTACHMENT_ACCEPT}
+            className="hidden"
+            tabIndex={-1}
+            onChange={(event) => {
+              const picked = event.target.files ? Array.from(event.target.files) : [];
+              event.target.value = '';
+              onAddFiles(picked);
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-ghost btn-square btn-sm shrink-0"
+            aria-label={text.attachFile}
+            title={text.attachFile}
+            disabled={inputLocked || uploading || draftFiles.length >= MAX_TURN_ATTACHMENTS}
+            onClick={() => {
+              fileInputRef.current?.click();
+            }}
+          >
+            <Paperclip aria-hidden="true" />
+          </button>
           <textarea
             ref={textareaRef}
             className="textarea min-h-10 max-h-40 min-w-0 flex-1 resize-none overflow-y-auto text-base"
@@ -433,6 +705,7 @@ export function ChatMain({
             placeholder={text.placeholder}
             aria-label={text.placeholder}
             disabled={inputLocked}
+            onPaste={handleMainPaste}
             onChange={(event) => onDraft(event.target.value)}
             onKeyDown={(event) => {
               // Enter 触发发送，Shift+Enter 换行；输入法组合输入期间（isComposing）按回车用于确认候选词，不触发发送。
@@ -447,8 +720,18 @@ export function ChatMain({
               }
             }}
           />
-          {pending ? (
-            draft.trim() === '' ? (
+          {submittingUpload ? (
+            <button
+              type="submit"
+              className="btn btn-square btn-sm shrink-0"
+              aria-label={text.uploadingFiles}
+              title={text.uploadingFiles}
+              disabled
+            >
+              <span className="loading loading-spinner loading-xs" aria-hidden="true" />
+            </button>
+          ) : pending ? (
+            !hasDraftInput ? (
               <button
                 type="button"
                 className="btn btn-ghost btn-square btn-sm shrink-0"
@@ -459,7 +742,7 @@ export function ChatMain({
                 <CircleStop aria-hidden="true" />
               </button>
             ) : (
-              // 回答生成期间若输入框内已有草稿文本，将停止按钮切换为禁用态发送按钮；清空输入后恢复为停止按钮。
+              // 回答生成期间若输入框内已有草稿文本或待发附件，将停止按钮切换为禁用态发送按钮；清空后恢复为停止按钮。
               // 原生 disabled 按钮不派发鼠标事件，因此将悬停提示（daisyUI tooltip）与点击事件绑定在外层 span 上，
               // 并为内部按钮设置 pointer-events-none 以确保事件落到外层容器。
               <span
@@ -487,19 +770,27 @@ export function ChatMain({
             <button
               type="submit"
               className={
-                sendLocked || draft.trim() === ''
+                sendLocked || !hasDraftInput
                   ? 'btn btn-square btn-sm shrink-0'
                   : 'btn btn-primary btn-square btn-sm shrink-0'
               }
               aria-label={text.send}
               title={text.send}
-              disabled={sendLocked || draft.trim() === ''}
+              disabled={sendLocked || !hasDraftInput}
             >
               <Send aria-hidden="true" />
             </button>
           )}
         </form>
       </div>
+      <ImagePreviewModal
+        target={previewTarget}
+        closeLabel={text.close}
+        unavailableLabel={text.imageUnavailable}
+        onClose={() => {
+          setPreviewTarget(null);
+        }}
+      />
     </main>
   );
 }

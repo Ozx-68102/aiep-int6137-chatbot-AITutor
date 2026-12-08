@@ -109,6 +109,18 @@ class ProfileUpdate(BaseModel):
     locale: Literal["zh-CN", "zh-TW", "en"]
 
 
+class AttachmentItem(BaseModel):
+    """会话消息及上传接口返回的附件轻量元数据模型（不含上游对象键与二进制内容）。"""
+
+    id: UUID
+    name: str
+    kind: Literal["image", "document"]
+    content_type: str
+    size_bytes: int
+    thumbnail_url: str | None = None
+    preview_url: str | None = None
+
+
 class PartialReplyResponse(BaseModel):
     """进行中回复查询端点（/partial）的响应模型。
 
@@ -122,6 +134,7 @@ class PartialReplyResponse(BaseModel):
     text: str
     turn_id: str | None = None
     question: str | None = None
+    attachments: list[AttachmentItem] = Field(default_factory=list)
 
 
 class TurnDoneEvent(BaseModel):
@@ -158,6 +171,8 @@ class HistoryMessageResponse(BaseModel):
     aborted: bool = False
     # 助手回复的用户反馈状态：good、bad 或 null（未评价、已取消评价或用户提问行）。
     feedback: Literal["good", "bad"] | None = None
+    # 用户提问行关联的已上传附件元数据列表（助手回复行固定为空列表）。
+    attachments: list[AttachmentItem] = Field(default_factory=list)
 
 
 class HistoryResponse(BaseModel):
@@ -170,11 +185,25 @@ class ChatRequest(BaseModel):
     # Pydantic v2 默认 extra="ignore"，兼容携带额外字段的旧请求体而不触发 422 错误。
     model_config = ConfigDict(populate_by_name=True)
 
-    message: str = Field(min_length=1, max_length=8000)
+    message: str = Field(default="", max_length=8000)
     chat_id: UUID = Field(alias="chatId")
     turn_id: UUID = Field(alias="turnId")
     # 被重试的前序轮次编号：非空时表示在发起新生成前先清理该前序轮次的历史记录。
     retry_of: UUID | None = Field(default=None, alias="retryOf")
+    # 本轮提问附带的已上传附件 ID 列表（单轮最多 3 个，按展示与发送顺序排列）。
+    attachment_ids: list[UUID] = Field(
+        default_factory=list,
+        max_length=3,
+        alias="attachmentIds",
+    )
+
+    @model_validator(mode="after")
+    def _validate_message_or_attachments(self) -> Self:
+        if self.message.strip() == "" and not self.attachment_ids:
+            raise ValueError("提问文字与附件不能同时为空")
+        if len(set(self.attachment_ids)) != len(self.attachment_ids):
+            raise ValueError("附件列表中不能包含重复项")
+        return self
 
 
 class AbortRequest(BaseModel):

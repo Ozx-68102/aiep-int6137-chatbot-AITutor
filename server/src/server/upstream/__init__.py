@@ -13,8 +13,11 @@ from server.upstream.parsing import (
     ChatRecord,
     ChatRecordPage,
     FastGPTError,
+    FastGPTUploadError,
     ProgressEvent,
     StreamDone,
+    UpstreamAttachment,
+    is_authorized_chat_file_key,
 )
 
 __all__ = [
@@ -23,8 +26,11 @@ __all__ = [
     "ChatRecordPage",
     "FastGPT",
     "FastGPTError",
+    "FastGPTUploadError",
     "ProgressEvent",
     "StreamDone",
+    "UpstreamAttachment",
+    "is_authorized_chat_file_key",
     "open_fastgpt",
     "optional_client",
     "require_client",

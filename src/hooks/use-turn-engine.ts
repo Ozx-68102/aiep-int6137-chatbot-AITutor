@@ -11,13 +11,13 @@ import {createPollerRegistry} from '../session/poller-registry.ts';
 import {
   applyStreamText as applyStreamTextToMessages,
   markTurnStatus as markTurnStatusInMessages,
-  questionOfTurn as questionOfTurnInMessages,
   removeTurn as removeTurnFromMessages,
   removeTurnAnswer as removeTurnAnswerFromMessages,
   restoreTurn as restoreTurnInMessages,
+  turnPayloadOf as turnPayloadOfInMessages,
 } from '../session/turn-actions.ts';
 import {saveUnsent} from '../session/unsent.ts';
-import type {Message, Session} from '../type/chat.ts';
+import type {ChatAttachment, Message, Session} from '../type/chat.ts';
 import type {Locale} from '../type/locale.ts';
 import {useReplyRecovery} from './use-reply-recovery.ts';
 import {useThreadLoader} from './use-thread-loader.ts';
@@ -202,37 +202,51 @@ export function useTurnEngine(deps: TurnEngineDeps) {
    * 原提问气泡保留在原位置，移除该轮原有的助手回答及其状态脚注。新回答分配新的 turnId，
    * 服务端会同步清理上一轮在上游留下的对话记录，避免历史记录中出现重复问答。
    *
-   * 传入 editedText 时为编辑重发，就地更新用户提问气泡文本。在修改界面状态前先保存该轮消息快照：
-   * 若请求未能启动（如 409 会话繁忙、请求未送达服务端或被服务端拒绝），则将整轮消息回滚至快照状态
-   * （繁忙场景还会将新文本回填至输入框）；若服务端已受理请求但流式传输中途断开，服务端已删除旧轮次，
-   * 此时不执行回滚，转由断流恢复流程同步。
+   * 传入 editedText 或 editedAttachments 时为编辑重发，就地更新用户提问气泡的文本与附件列表。
+   * 在修改界面状态前先保存该轮消息快照：若请求未能启动（如 409 会话繁忙、请求未送达服务端或被服务端拒绝），
+   * 则将整轮消息回滚至快照状态（繁忙场景还会将新文本回填至输入框）；若服务端已受理请求但流式传输中途断开，
+   * 服务端已删除旧轮次，此时不执行回滚，转由断流恢复流程同步。
    */
-  async function retryTurn(sessionId: string, turnId: string, editedText?: string) {
+  async function retryTurn(
+    sessionId: string,
+    turnId: string,
+    editedText?: string,
+    editedAttachments?: ChatAttachment[],
+  ) {
     if (sendingRef.current.has(sessionId)) {
-      return;
-    }
-    const question = editedText ?? questionOfTurn(sessionId, turnId);
-    if (question === null || question.trim() === '') {
-      depsRef.current.setNotice(textRef.current.actionFailed);
       return;
     }
     const target = depsRef.current.sessions.find((item) => item.id === sessionId);
     const messages = target?.messages ?? [];
+    const existingPayload = turnPayloadOfInMessages(messages, turnId);
+    const question = editedText ?? existingPayload?.text ?? null;
+    const attachments = editedAttachments ?? existingPayload?.attachments ?? [];
+    if (question === null || (question.trim() === '' && attachments.length === 0)) {
+      depsRef.current.setNotice(textRef.current.actionFailed);
+      return;
+    }
     const previousLastMessageAt = target?.lastMessageAt ?? null;
     const indexStart = messages.findIndex((message) => message.turnId === turnId);
     const snapshot = messages.filter((message) => message.turnId === turnId);
     const now = new Date().toISOString();
+    const editingTurn = editedText !== undefined || editedAttachments !== undefined;
     depsRef.current.updateSession(sessionId, (session) => ({
       ...session,
       lastMessageAt: now,
       messages: removeTurnAnswerFromMessages(
-        editedText === undefined
+        !editingTurn
           ? session.messages
-          : session.messages.map((message) =>
-              message.role === 'user' && message.turnId === turnId
-                ? {...message, text: editedText}
-                : message,
-            ),
+          : session.messages.map((message) => {
+              if (message.role !== 'user' || message.turnId !== turnId) {
+                return message;
+              }
+              const {attachments: _prevAttachments, ...rest} = message;
+              return {
+                ...rest,
+                text: question,
+                ...(attachments.length > 0 ? {attachments} : {}),
+              };
+            }),
         turnId,
       ),
     }));
@@ -243,6 +257,7 @@ export function useTurnEngine(deps: TurnEngineDeps) {
     clearSessionWarning(sessionId);
     await sendQuestion(sessionId, question, newTurnId, {
       retryOf: turnId,
+      attachmentIds: attachments.map((item) => item.id),
       onRollback: () => {
         restoreTurn(sessionId, turnId, indexStart, snapshot, previousLastMessageAt);
       },
@@ -268,12 +283,6 @@ export function useTurnEngine(deps: TurnEngineDeps) {
       lastMessageAt: previousLastMessageAt,
       messages: restoreTurnInMessages(session.messages, turnId, indexStart, snapshot),
     }));
-  }
-
-  /** 查找指定会话中某轮对话的用户提问文本（纯函数逻辑位于 session/turn-actions.ts）。 */
-  function questionOfTurn(sessionId: string, turnId: string): string | null {
-    const messages = depsRef.current.sessions.find((item) => item.id === sessionId)?.messages ?? [];
-    return questionOfTurnInMessages(messages, turnId);
   }
 
   /** 记录指定会话最新的上游工作流节点名称，用于在等待气泡中展示进度。 */
@@ -330,11 +339,13 @@ export function useTurnEngine(deps: TurnEngineDeps) {
     turnId: string,
     options?: {
       retryOf?: string | undefined;
+      attachmentIds?: readonly string[] | undefined;
       onRollback?: (() => void) | undefined;
       previousLastMessageAt?: string | null | undefined;
     },
   ) {
     const retryOf = options?.retryOf;
+    const attachmentIds = options?.attachmentIds;
     const onRollback = options?.onRollback;
     const previousLastMessageAt = options?.previousLastMessageAt;
     // 记录发起请求时的登录代次序号，后续每次写入状态前均核对该序号，若已登出或重新登录则中止更新。
@@ -372,6 +383,7 @@ export function useTurnEngine(deps: TurnEngineDeps) {
           }
           setSessionProgress(sessionId, name);
         },
+        attachmentIds,
       );
       if (generation !== loginGeneration.current) {
         // 流式传输期间发生过登出或重新登录，相关状态表已由 resetForLogin 清空，直接退出以避免写入新会话。

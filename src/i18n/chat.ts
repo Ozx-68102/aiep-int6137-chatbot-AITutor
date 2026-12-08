@@ -36,6 +36,14 @@ const zhCN = {
   imageUnavailable: '图片无法显示',
   chart: '图表',
   chartUnavailable: '图表无法显示',
+  attachFile: '上传图片或文件',
+  removeAttachment: '移除附件',
+  previewImage: '预览图片',
+  uploadingFiles: '正在上传文件…',
+  tooManyAttachments: '单条消息最多添加 3 个文件',
+  emptyAttachment: '不能上传空文件',
+  unsupportedAttachment: '不支持的文件格式，请上传常规图片或支持的文档格式',
+  imageTooLarge: '单张图片大小不能超过 80 MB',
 };
 
 export type ChatCopy = typeof zhCN;
@@ -75,6 +83,14 @@ const zhTW: ChatCopy = {
   imageUnavailable: '圖片無法顯示',
   chart: '圖表',
   chartUnavailable: '圖表無法顯示',
+  attachFile: '上傳圖片或檔案',
+  removeAttachment: '移除附件',
+  previewImage: '預覽圖片',
+  uploadingFiles: '正在上傳檔案…',
+  tooManyAttachments: '單則訊息最多新增 3 個檔案',
+  emptyAttachment: '不能上傳空檔案',
+  unsupportedAttachment: '不支援的檔案格式，請上傳一般圖片或支援的文件格式',
+  imageTooLarge: '單張圖片大小不能超過 80 MB',
 };
 
 const en: ChatCopy = {
@@ -113,6 +129,14 @@ const en: ChatCopy = {
   imageUnavailable: 'Unable to display image',
   chart: 'Chart',
   chartUnavailable: 'Unable to display chart',
+  attachFile: 'Attach image or file',
+  removeAttachment: 'Remove attachment',
+  previewImage: 'Preview image',
+  uploadingFiles: 'Uploading files…',
+  tooManyAttachments: 'You can attach up to 3 files per message',
+  emptyAttachment: 'Empty files cannot be uploaded',
+  unsupportedAttachment: 'Unsupported file format. Please upload a standard image or document.',
+  imageTooLarge: 'Each image must not exceed 80 MB',
 };
 
 export const chat: Record<Locale, ChatCopy> = {'zh-CN': zhCN, 'zh-TW': zhTW, en};

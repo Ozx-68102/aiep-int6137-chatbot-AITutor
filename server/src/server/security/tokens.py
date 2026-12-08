@@ -10,6 +10,7 @@ from uuid import UUID
 from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.orm import Session
 
+from server import attachment as attachment_store
 from server.db import Account, LoginToken, db_session
 from server.pushbus import REASON_EXPIRED, publish
 from server.security.cookies import COOKIE_MAX_AGE
@@ -152,4 +153,15 @@ async def sweep_expired_tokens_loop() -> None:
                 publish(account_id, {"reason": REASON_EXPIRED})
         except Exception as exc:
             logger.warning("清扫过期令牌失败：%s", exc, exc_info=True)
+        try:
+            removed_attachments = await asyncio.to_thread(
+                attachment_store.sweep_unclaimed_attachments
+            )
+            if removed_attachments:
+                logger.info(
+                    "后台清扫：已删除 %d 条超时未绑定轮次的附件记录",
+                    removed_attachments,
+                )
+        except Exception as exc:
+            logger.warning("清扫未绑定附件记录失败：%s", exc, exc_info=True)
         await asyncio.sleep(SWEEP_INTERVAL_SECONDS)

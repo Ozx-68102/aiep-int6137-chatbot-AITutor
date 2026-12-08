@@ -32,13 +32,23 @@ export async function streamReply(
   signal?: AbortSignal,
   retryOf?: string,
   onProgress?: (name: string, status: string) => void,
+  attachmentIds?: readonly string[],
 ): Promise<ReplyOutcome> {
-  const outcome = await deliverReply(chatId, message, turnId, onDelta, signal, retryOf, onProgress);
+  const outcome = await deliverReply(
+    chatId,
+    message,
+    turnId,
+    onDelta,
+    signal,
+    retryOf,
+    onProgress,
+    attachmentIds,
+  );
   if (outcome !== 'not-started') {
     return outcome;
   }
   // 服务端确认该轮次尚未启动，重发请求不会造成重复生成。
-  return deliverReply(chatId, message, turnId, onDelta, signal, retryOf, onProgress);
+  return deliverReply(chatId, message, turnId, onDelta, signal, retryOf, onProgress, attachmentIds);
 }
 
 async function deliverReply(
@@ -49,6 +59,7 @@ async function deliverReply(
   signal?: AbortSignal,
   retryOf?: string,
   onProgress?: (name: string, status: string) => void,
+  attachmentIds?: readonly string[],
 ): Promise<ReplyOutcome> {
   // 为空闲超时创建独立的 AbortController。此处不使用 AbortSignal.any 合并外部信号与超时信号，
   // 因为该 API 要求 Chrome 116+ / Safari 17.4+，超出 Vite 默认浏览器兼容基线，且打包器不提供
@@ -73,7 +84,13 @@ async function deliverReply(
         headers: {'Content-Type': 'application/json'},
         // 请求体不携带 locale：后端 ChatRequest 不接收该字段，
         // 错误提示的多语言映射由前端按 HTTP 状态码处理（见 src/api/failure.ts）。
-        body: JSON.stringify({message, chatId, turnId, retryOf}),
+        body: JSON.stringify({
+          message,
+          chatId,
+          turnId,
+          retryOf,
+          ...(attachmentIds !== undefined ? {attachmentIds} : {}),
+        }),
         signal: controller.signal,
       });
     } catch {

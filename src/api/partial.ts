@@ -1,3 +1,5 @@
+import type {ChatAttachment} from '../type/chat.ts';
+import {parseAttachmentList} from './attachments.ts';
 import {ApiError, isRecord, requestJson, UnexpectedResponseError} from './http.ts';
 
 /**
@@ -15,6 +17,8 @@ export type PartialReply = {
   turnId: string | null;
   /** 当前生成轮次的用户提问文本。 */
   question: string | null;
+  /** 当前生成轮次关联的附件列表。 */
+  attachments: ChatAttachment[];
 };
 
 /**
@@ -40,6 +44,7 @@ export async function readPartial(sessionId: string): Promise<PartialReply> {
     text: body.text,
     turnId: body.turn_id,
     question: body.question,
+    attachments: parseAttachmentList(body.attachments) ?? [],
   };
 }
 
@@ -65,12 +70,14 @@ function isPartialReply(value: unknown): value is {
   text: string;
   turn_id: string | null;
   question: string | null;
+  attachments?: unknown[];
 } {
   return (
     isRecord(value) &&
     value.status === 'streaming' &&
     typeof value.text === 'string' &&
     (value.turn_id === null || typeof value.turn_id === 'string') &&
-    (value.question === null || typeof value.question === 'string')
+    (value.question === null || typeof value.question === 'string') &&
+    parseAttachmentList(value.attachments) !== null
   );
 }

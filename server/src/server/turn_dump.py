@@ -89,7 +89,8 @@ def _dump_messages(session_id: UUID, turn_id: UUID | None) -> None:
         print(
             f"{'>>' if is_target else '  '} "
             f"seq={row.seq} role={row.role} turn_id={row.turn_id} "
-            f"status={row.status} chars={len(row.text)}"
+            f"status={row.status} chars={len(row.text)} "
+            f"attachments={len(row.attachments)}"
         )
     if turn_id is not None and matched == 0:
         print(

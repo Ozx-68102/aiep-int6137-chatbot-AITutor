@@ -19,6 +19,7 @@ type SessionActionsDeps = {
   showNewChat: () => void;
   onStopPolling: (sessionId: string) => void;
   onClearPending: (sessionId: string) => void;
+  onClearSessionFiles: (sessionId: string) => void;
 };
 
 /**
@@ -111,6 +112,7 @@ export function useSessionActions(deps: SessionActionsDeps) {
       showNewChat,
       onStopPolling,
       onClearPending,
+      onClearSessionFiles,
     } = depsRef.current;
     const wasCurrent = activeId === id;
     try {
@@ -132,8 +134,9 @@ export function useSessionActions(deps: SessionActionsDeps) {
     onShowToast(translations[locale].deleteDone);
     onStopPolling(id);
     onClearPending(id);
-    // 删除会话后同步清除该会话在 sessionStorage 中保存的本地草稿。
+    // 删除会话后同步清除该会话在 sessionStorage 中保存的本地草稿与内存暂存附件。
     clearDraft(id);
+    onClearSessionFiles(id);
     if (!wasCurrent) {
       return true;
     }

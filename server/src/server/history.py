@@ -130,6 +130,7 @@ def merge_current_turn(
                 feedback=(
                     item.feedback if item.role == chat_log.ROLE_ASSISTANT else None
                 ),
+                attachments=list(item.attachments),
             )
         )
     if partial.turn_id is None:
@@ -155,17 +156,16 @@ def merge_current_turn(
     # 若本地表中尚不存在该轮次记录（例如初始数据库写入失败），
     # 则将 Redis 缓存中的提问与进行中回复直接追加至消息列表末尾。
     last = messages[-1] if messages else None
-    if partial.question is not None and not (
-        last is not None
-        and last.role == "user"
-        and last.text.strip() == partial.question.strip()
+    if (partial.question is not None or len(partial.attachments) > 0) and not (
+        last is not None and last.role == "user" and last.turn_id == partial.turn_id
     ):
         messages.append(
             HistoryMessageResponse(
                 id=f"{partial.turn_id}-q",
                 role="user",
-                text=partial.question,
+                text=partial.question or "",
                 turn_id=partial.turn_id,
+                attachments=list(partial.attachments),
             )
         )
 

@@ -8,6 +8,7 @@ import json
 import logging
 from dataclasses import dataclass
 from typing import Literal
+from uuid import UUID
 
 import httpx2
 
@@ -40,6 +41,63 @@ class FastGPTError(Exception):
         self.upstream_status = upstream_status
         self.snippet = _snippet(snippet)
         super().__init__(_describe(step, upstream_status, self.snippet))
+
+
+type UploadFailureReason = Literal[
+    "invalid_type",
+    "type_mismatch",
+    "empty_file",
+    "too_large",
+    "disabled",
+    "upstream",
+]
+
+
+class FastGPTUploadError(FastGPTError):
+    """上游文件预签名或代理上传异常，附带归一化后的拒绝原因供路由层映射 HTTP 状态码。"""
+
+    def __init__(
+        self,
+        step: str,
+        *,
+        reason: UploadFailureReason = "upstream",
+        upstream_status: int | None = None,
+        snippet: str | None = None,
+    ) -> None:
+        self.reason: UploadFailureReason = reason
+        super().__init__(step, upstream_status=upstream_status, snippet=snippet)
+
+
+@dataclass(frozen=True)
+class UpstreamAttachment:
+    """发往上游 v2/chat/completions 的已上传附件引用。"""
+
+    kind: Literal["image", "document"]
+    name: str
+    key: str
+
+
+def is_authorized_chat_file_key(key: str, app_id: str, chat_id: UUID) -> bool:
+    """校验上游对象键是否严格归属当前应用与当前已鉴权的会话。
+
+    上游签发的聊天文件键固定为 chat/app/{appId}/{tmbId}/{chatId}/file/{objectName}；
+    由于所有学生在应用级 API Key 下共用同一 tmbId，此处强制核对第 3 段应用 ID 与第 5 段
+    会话 UUID，并拒绝包含空段或相对路径跳转的异常键值，防止跨会话串用他人上传的文件。
+    """
+    if not key or "\\" in key:
+        return False
+    segments = key.split("/")
+    if len(segments) < 7:
+        return False
+    if any(seg in ("", ".", "..") for seg in segments):
+        return False
+    return (
+        segments[0] == "chat"
+        and segments[1] == "app"
+        and segments[2] == app_id
+        and segments[4] == str(chat_id)
+        and segments[5] == "file"
+    )
 
 
 class StreamDone:
@@ -249,9 +307,14 @@ def _record(item: object) -> ChatRecord | None:
 def _record_text(value: object) -> str | None:
     items = value if isinstance(value, list) else [value]
     parts: list[str] = []
+    has_media = False
     for item in items:
         if not isinstance(item, dict):
             continue
+        if isinstance(item.get("file"), dict) or isinstance(item.get("image"), dict):
+            has_media = True
+        if item.get("type") in ("file", "image"):
+            has_media = True
         text = item.get("text")
         if not isinstance(text, dict):
             continue
@@ -259,4 +322,7 @@ def _record_text(value: object) -> str | None:
         if isinstance(content, str) and content != "":
             parts.append(content)
 
-    return "".join(parts) if parts else None
+    if parts:
+        return "".join(parts)
+    # 仅包含图片或文档而无文字的历史消息返回空字符串，保证轮次配对不丢失。
+    return "" if has_media else None

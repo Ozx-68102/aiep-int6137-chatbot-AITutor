@@ -1,13 +1,14 @@
 import asyncio
 import logging
 import time
+from collections.abc import Sequence
 from uuid import UUID
 
 from server import chat_log, history, reply_store
 from server.streaming import framing, registry, stopping
 from server.streaming.relay import Relay
 from server.turn_status import ABORTED, COMPLETED, FAILED, TurnStatus
-from server.upstream import FastGPT, FastGPTError, ProgressEvent
+from server.upstream import FastGPT, FastGPTError, ProgressEvent, UpstreamAttachment
 
 logger = logging.getLogger("server.streaming.turn")
 
@@ -18,6 +19,7 @@ async def relay_turn(
     turn_id: str,
     relay: Relay,
     fastgpt: FastGPT,
+    attachments: Sequence[UpstreamAttachment] = (),
 ) -> None:
     # 预先在本地数据库写入本轮提问行与 streaming 占位回复行，
     # 避免服务进程在生成中途异常退出时丢失用户已提交的提问记录。
@@ -30,7 +32,7 @@ async def relay_turn(
         # 耗时计入日志摘要的 first_byte_ms）。同时置于 try 内，确保等待期若触发停止，
         # 可正常进入下方 CancelledError 分支更新 aborted 状态并下发 done 事件帧。
         await stopping.wait_for_stop(chat_id)
-        async for event in fastgpt.events(chat_id, message, turn_id):
+        async for event in fastgpt.events(chat_id, message, turn_id, attachments):
             if isinstance(event, ProgressEvent):
                 # 节点进度帧仅透传至前端展示，不计入正文：不写入 Redis 增量文本缓存、
                 # 不累加 relay.text 与 bytes_sent，亦不改变 relay.sent 状态。

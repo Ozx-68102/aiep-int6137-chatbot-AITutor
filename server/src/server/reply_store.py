@@ -1,9 +1,11 @@
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from uuid import UUID
+
+from pydantic import ValidationError
 
 # redis.asyncio 复用 redis.exceptions 中的异常类层次结构（基类为 RedisError）。
 from redis.exceptions import RedisError, ResponseError
@@ -11,6 +13,7 @@ from redis.exceptions import RedisError, ResponseError
 from server.infra.redis_client import get_redis
 from server.settings import load_settings
 from server.turn_status import ABORTED, COMPLETED, FAILED, STREAMING
+from server.types import AttachmentItem
 
 logger = logging.getLogger("server.reply_store")
 
@@ -28,6 +31,7 @@ class PartialReply:
     text: str
     turn_id: str | None
     question: str | None
+    attachments: tuple[AttachmentItem, ...] = ()
 
 
 @asynccontextmanager
@@ -45,7 +49,12 @@ async def _tolerate(operation: str, chat_id: UUID) -> AsyncIterator[None]:
 # - 不采用 SET NX 的原因：上一轮结束后状态键在 TTL 到期前仍保留在 Redis 中，
 #   正常连续提问会导致 SET NX 持续失败；若回退至「先读后写」则重新引入并发竞态窗口。
 # SET 命令位于生产环境 Redis ACL 的授权范围内。
-async def claim_round(chat_id: UUID, turn_id: str, question: str) -> bool:
+async def claim_round(
+    chat_id: UUID,
+    turn_id: str,
+    question: str,
+    attachments: Sequence[AttachmentItem] = (),
+) -> bool:
     """原子抢占当前会话的生成轮次：若无活跃生成轮次，则完成本轮状态与元数据登记。
 
     返回 True 表示抢占成功：状态键已置为 streaming，轮次元数据键（轮次编号与提问文本）
@@ -86,7 +95,10 @@ async def claim_round(chat_id: UUID, turn_id: str, question: str) -> bool:
         # 且无需引入 ACL 范围外的命令（详见 docs/FINDINGS.md 相关实测记录）。
         try:
             won = await get_redis().set(
-                _turn_key(chat_id), _turn_value(turn_id, question), ex=ttl, nx=True
+                _turn_key(chat_id),
+                _turn_value(turn_id, question, attachments),
+                ex=ttl,
+                nx=True,
             )
         except RedisError:
             # 无法访问 Redis 核验是否为残留状态时，按会话仍在占用处理并拒绝本次请求，
@@ -115,7 +127,11 @@ async def claim_round(chat_id: UUID, turn_id: str, question: str) -> bool:
     # 仅断流恢复与进行中回复缓存降级（与 _tolerate 策略一致）。
     try:
         pipe = get_redis().pipeline(transaction=False)
-        pipe.set(_turn_key(chat_id), _turn_value(turn_id, question), ex=ttl)
+        pipe.set(
+            _turn_key(chat_id),
+            _turn_value(turn_id, question, attachments),
+            ex=ttl,
+        )
         pipe.delete(_text_key(chat_id))
         await pipe.execute()
     except RedisError:
@@ -223,14 +239,26 @@ async def read_partial(chat_id: UUID) -> PartialReply:
         # 将 Redis 存储兼容值映射为进程内统一的状态常量 completed。
         status = COMPLETED
     text = _as_text(raw_text)
-    turn_id, question = _turn_parts(raw_turn)
+    turn_id, question, attachments = _turn_parts(raw_turn)
     if status is None:
-        return PartialReply(status=None, text="", turn_id=turn_id, question=question)
+        return PartialReply(
+            status=None,
+            text="",
+            turn_id=turn_id,
+            question=question,
+            attachments=attachments,
+        )
 
     if text is None:
         text = ""
 
-    return PartialReply(status=status, text=text, turn_id=turn_id, question=question)
+    return PartialReply(
+        status=status,
+        text=text,
+        turn_id=turn_id,
+        question=question,
+        attachments=attachments,
+    )
 
 
 async def round_in_flight(chat_id: UUID) -> bool:
@@ -316,25 +344,43 @@ async def clear_leftover_round_keys() -> int:
     return removed
 
 
-def _turn_value(turn_id: str, question: str) -> str:
-    return json.dumps({"id": turn_id, "question": question}, ensure_ascii=False)
+def _turn_value(
+    turn_id: str,
+    question: str,
+    attachments: Sequence[AttachmentItem] = (),
+) -> str:
+    payload: dict[str, object] = {"id": turn_id, "question": question}
+    if attachments:
+        payload["attachments"] = [item.model_dump(mode="json") for item in attachments]
+    return json.dumps(payload, ensure_ascii=False)
 
 
-def _turn_parts(raw: object) -> tuple[str | None, str | None]:
+def _turn_parts(
+    raw: object,
+) -> tuple[str | None, str | None, tuple[AttachmentItem, ...]]:
     text = _as_text(raw)
     if text is None:
-        return None, None
+        return None, None, ()
     try:
         payload = json.loads(text)
     except json.JSONDecodeError:
-        return None, None
+        return None, None, ()
     if not isinstance(payload, dict):
-        return None, None
+        return None, None, ()
     turn_id = payload.get("id")
     question = payload.get("question")
+    raw_attachments = payload.get("attachments")
+    parsed_attachments: list[AttachmentItem] = []
+    if isinstance(raw_attachments, list):
+        for entry in raw_attachments:
+            try:
+                parsed_attachments.append(AttachmentItem.model_validate(entry))
+            except ValidationError:
+                continue
     return (
         turn_id if isinstance(turn_id, str) else None,
         question if isinstance(question, str) else None,
+        tuple(parsed_attachments),
     )
 
 

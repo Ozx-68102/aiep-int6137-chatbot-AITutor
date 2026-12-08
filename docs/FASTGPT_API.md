@@ -101,6 +101,28 @@ v4.17.4 将单轮问答记录写入数据库的时机提前到了工作流启动
 - 在 v4.14.5 中，刚收到 `[DONE]` 立即调用该接口会返回 500（回答记录在流结束后延迟数秒才写入数据库）。v4.17.4 已改为在发送 `[DONE]` 之前完成记录持久化，2026-12-08 实测收到 `[DONE]` 后立即依次执行点赞、点踩与取消评价，三次请求均返回 200。
 - 上游另提供 `POST {访问地址}/core/chat/feedback/getFeedbackRecordIds`（支持 API key 鉴权，请求体 `{appId, chatId, feedbackType: "good" | "bad" | "has_feedback", unreadOnly?}`），按时间顺序返回 `{total, dataIds}`；`getPaginationRecords` 的记录项里也带有 `userGoodFeedback` 和 `userBadFeedback`。本仓库为保持日常打开会话只查本地 PostgreSQL、不请求上游的分工，在 `updateUserFeedback` 成功后同步写入本地 `message.feedback` 列，读历史时直接从本地表带回。
 
+## 聊天图片与文档上传
+
+2026-12-08 使用应用级 API key 调用 `GET {访问地址}/core/chat/init?appId={应用id}&chatId={会话id}` 实测，上游应用的 `data.app.chatConfig.fileSelectConfig` 配置为 `canSelectImg: true`、`canSelectFile: true`、`maxFiles: 3`（音频、视频与自定义后缀均为 `false`，31 个工作流变量全部为 `internal`），系统单文件大小上限 `maxSize` 为 `524288000` 字节（500 MB）。
+
+在 v4.17.4 中，图片与文档统一通过「申请预签名上传会话 → 上传字节流 → 对话请求携带 `key`」三步完成（源码 `projects/app/src/pages/api/core/chat/file/presignChatFilePostUrl.ts`、`system/file/u/[token].ts`、`packages/service/common/s3/buckets/base.ts`）：
+
+1. **申请上传短链**：`POST {访问地址}/core/chat/file/presignChatFilePostUrl`，支持 API key 鉴权，请求体 `{appId, chatId, filename, contentType, size}`。上游校验扩展名白名单与每分钟签发频次后，在 `MongoS3TTL` 中登记 1 小时临时过期记录，并返回对象键 `key`（格式固定为 `chat/app/{appId}/{共用tmbId}/{chatId}/file/{32位hex}.{ext}`）：
+   - `size < 32 MB` 时返回 `uploadMode: "single"` 及 10 分钟有效的单次代理上传地址 `url`（`/api/system/file/u/{token}`）；
+   - `size >= 32 MB` 时返回 `uploadMode: "multipart"`，附带 `url`、`completeUrl`（`.../complete`）、`abortUrl`（`.../abort`）、分片大小 `partSize`、并发度 `concurrency` 与重试次数 `maxRetry`。
+2. **传输文件字节**：请求直接发往步骤 1 返回的短链（凭 URL 中的一次性 `token` 鉴权，无需携带 API key 请求头）：
+   - `single` 模式直接发起 `PUT {url}`，请求头附带返回的 `headers` 与准确的 `Content-Length`，请求体为文件原始字节流；上游 `createUploadGuardStream` 流式检查空文件、前 8 KB / 64 KB 文件头魔数、Office 容器结构及文本合法性，不匹配时返回 HTTP 400（`UploadFileTypeMismatch`），超限返回 HTTP 413（`EntityTooLarge`）。
+   - `multipart` 模式对每个分片发起 `PUT {url}?partNumber={1..N}`（第 1 片同样经过内容类型检查）取回 `data.etag`，全部分片完成后调用 `POST {completeUrl}` 提交 `{parts: [{partNumber, etag}, ...]}` 合并对象；中途异常时调用 `POST {abortUrl}` 释放未完成的分片会话。
+3. **发起多模态对话**：`POST {访问地址}/v2/chat/completions` 在本轮包含附件时，将 `messages` 最后一条用户消息的 `content` 传为数组：
+   - 图片项为 `{"type": "image_url", "key": "<key>", "image_url": {"url": ""}}`；
+   - 文档项必须使用 `{"type": "file_url", "name": "<显示文件名>", "url": "", "key": "<key>"}`（上游 `GPTMessages2Chats` 未处理 `type: "file"`，传入会被静默丢弃）；
+   - 非空提问文字追加为 `{"type": "text", "text": "..."}`；携带 `key` 时 `url` 统一传空字符串 `""`，上游 `prepareWorkflowFileContext` 会核对 `key` 中的 `appId`、`tmbId` 与当前 `chatId` 完全一致后直接读取内部存储（图片由上游内部签发 2 小时有效的公网预览链接供视觉模型读取），并在本轮正常完成（`finalizeChatRound`）时调用 `persistChatFiles` 移除 `MongoS3TTL` 的 1 小时临时过期记录。
+
+上游默认放行并内置解析器（含内置 `@fastgpt-sdk/anydoc` 原生包）支持的扩展名共 33 种：图片 7 种（`.jpg`、`.jpeg`、`.png`、`.gif`、`.bmp`、`.webp`、`.svg`），文档 26 种（`.txt`、`.docx`、`.csv`、`.xlsx`、`.pdf`、`.md`、`.html`、`.pptx`、`.ofd`、`.doc`、`.wps`、`.docm`、`.ppt`、`.pps`、`.pot`、`.pptm`、`.ppsx`、`.ppsm`、`.xls`、`.xlsm`、`.xlsb`、`.odt`、`.ods`、`.odp`、`.rtf`、`.epub`）。其中有两处边界在接入时做了专门处理：
+
+- 上游 `canSelectImg` 默认白名单不含苹果设备相册常用的 `.heic` / `.heif`（直接申请预签名会被 `InvalidUploadFileType` 拒绝），本仓库后端在接收 `.heic` / `.heif` 时使用 `pillow-heif` 做方向校正并自动转码为 `.jpg`（含透明通道转 `.png`）后再上传至上游。
+- 为避免同源环境下的脚本执行风险，本仓库前后端均不开放 `.svg` 上传，图片仅接受常规位图与 HEIC。
+
 ## 流式行为
 
 即使请求传入 `stream: true`，上游也是生成完整个回答后再一次性发出正文。v4.14.5 时期（2026-10-29 首次实测，2026-11-04 复测）：`detail: false` 时约 0.3 秒先收到一个仅含换行符的事件，随后静默 2 到 5 秒（长回答可达十余秒至 23 秒），接着整段答案在一帧（偶尔拆成相隔约 0.4 秒的两帧）内全部到达；首帧在 0.3 秒内即可到达客户端，证明中间反向代理并未积压流式响应，后续停顿源于上游工作流内部等待全文生成。
@@ -122,6 +144,6 @@ v4.17.4 将单轮问答记录写入数据库的时机提前到了工作流启动
 ## 杂项
 
 - 上游未提供单场会话的分享接口：FastGPT 文档中的「分享」指发布渠道中带 `shareId` 的免登录应用入口链接，用于打开整个对话应用，不支持分享单场历史会话。会话置顶状态同样仅保存在本仓库本地数据库中，不调用上游置顶接口。
-- 工作流内包含「有沒有上載題目圖／檔案？」和「Append validated visual after teacher reply」等节点：上游回答中内嵌的 Base64 SVG 教学图和 `echarts` 图表已在前端支持渲染（见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)）；学生侧上传题目图片或文件的入口暂未接入。
+- 工作流内包含「有沒有上載題目圖／檔案？」和「Append validated visual after teacher reply」等节点：上游回答中内嵌的 Base64 SVG 教学图和 `echarts` 图表已在前端支持渲染（见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)）；学生侧上传题目图片或文档文件走上方「聊天图片与文档上传」协议，由本仓库后端完成本地分块持久化与上游转传（见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROTOCOL.md)）。
 - 开场欢迎语存放在上游应用配置顶层的 `chatConfig.welcomeText` 中，不在聊天历史表里，`getPaginationRecords` 和模型上下文里都没有它。本项目前端内置了与它逐字一致的繁体中文欢迎气泡（显示规则见 [CHAT_PAGE_BEHAVIOR.md](CHAT_PAGE_BEHAVIOR.md)「新会话欢迎语」）。v4.17.4 的 `GET {访问地址}/core/chat/init?appId=...&chatId=...` 支持 API key 鉴权，返回的 `data.app.chatConfig.welcomeText` 就是上游当前的欢迎语，上游更新欢迎语后可通过该接口核对。2026-12-08 核对时 v30 工作流比前端多了开头一句「想先動手，可以點「玩一關」或「地磚小工房」。」，已同步；输入「玩一關」实测会列出小挑战供学生回复编号选择。
 - 私有化部署上有自动生成的接口说明页 `/apidoc/devapi` 和 `/apidoc/systemopenapi`（部署根地址下，不在 `/api` 下），2026-12-08 实测可正常访问。

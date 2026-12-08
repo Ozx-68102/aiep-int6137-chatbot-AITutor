@@ -56,7 +56,7 @@
 |---|---|
 | `h2botapp-chat:{会话id}:status` | 当前轮次状态（线上存储值见下文「状态词表」） |
 | `h2botapp-chat:{会话id}:text` | 进行中回复缓存（已生成的部分正文） |
-| `h2botapp-chat:{会话id}:turn` | 当前轮次的编号与用户提问原文 |
+| `h2botapp-chat:{会话id}:turn` | 当前轮次的编号、用户提问原文及已绑定附件的轻量元数据列表 |
 | `h2botapp-chat:{会话id}:stop` | 停止标记（值为轮次编号，60 秒过期） |
 
 同一个轮次编号具有幂等保护：`POST /api/chat` 先比对请求中的 `turnId` 与 Redis 记录的当前轮次编号；若编号相同且仍在生成中，返回 409「当前会话正在生成回复，请等待完成后再发送」；若编号相同且已经结束，直接返回空流，由前端读取数据库获取最终结果。因此快速重复点击或网络中断后重发同一编号不会触发上游重复生成。
@@ -89,13 +89,22 @@
 
 流式传输中途失败（超时或连接异常）结束时，后端同样会在流结束后向上游补发 `v2/chat/stop`（`wait=True`），防止上游工作流在后台继续运行并消耗模型额度。
 
+## 附件上传、分块存储与轮次绑定
+
+对话附件（图片与文档，单轮上限 3 个、单文件上限 500 MB）由本仓库后端同时持久化至本地 PostgreSQL 并转发至上游 FastGPT（上游协议见 [FASTGPT_API.md](FASTGPT_API.md)「聊天图片与文档上传」）：
+
+- **原始二进制流上传与前置鉴权**：`POST /api/sessions/{会话id}/attachments?filename=...` 直接读取原始请求体字节流（`request.stream()`），不使用 `multipart/form-data` 的 `UploadFile`。由于 Starlette 解析 `UploadFile` 会在进入路由函数执行登录校验前先把整个文件写入 `/tmp` 临时磁盘，改用原始流可在读取任何请求体字节前先行完成 `login` cookie 与会话归属校验、文件名清洗、扩展名核对与 `Content-Length` 检查。
+- **元数据与 4 MB 定长分块隔离存储**：数据库通过 `attachment` 与 `attachment_chunk` 两张表存储附件（ORM 模型 `ChatAttachment`、`ChatAttachmentChunk`，定义在 [server/src/server/db/models.py](../server/src/server/db/models.py)）。`attachment` 表保存会话 ID、绑定的 `turn_id`（上传完成时先置空）、轮次内顺序 `position`、分类 `kind`（`image` / `document`）、文件名、`content_type`、`size_bytes`、仅服务端内部使用的上游对象键 `upstream_key`，以及开启 `deferred` 延迟加载的图片低分辨率缩略图列 `thumbnail`；文件本体按 4 MB 定长切块存入 `attachment_chunk` 表（外键 `ON DELETE CASCADE`）。常规历史消息读取仅查询 `attachment` 的轻量元数据列，不读取缩略图与文件分块，单进程内存峰值保持恒定。
+- **图片自动转码与鉴权预览接口**：图片仅开放常规位图（`.jpg`、`.jpeg`、`.png`、`.gif`、`.bmp`、`.webp`，单张上限 80 MB、像素上限 5000 万）及 `.heic` / `.heif`（排除 `.svg`）。常规位图保留原始字节流以维持题目文字清晰度与动图效果，`.heic` / `.heif` 由后端自动转码为 `.jpg` 或 `.png`；所有图片额外生成一张最大边 320px 的 WebP 缩略图。前端仅通过 `GET /api/attachments/{附件id}/thumbnail` 与 `GET /api/attachments/{附件id}` 读取当前登录账号名下的图片（附带 `ETag` / `304` 与 `Cache-Control: private, max-age=86400`，原图按 4 MB 分块流式输出）；文档（含 `.html` 等 26 种格式）仅在界面显示文件胶囊，不提供同源内联读取接口。
+- **对话绑定与临时对象过期补传**：`POST /api/chat` 的 `ChatRequest` 支持 `attachmentIds`（最多 3 个不重复 UUID），允许在有附件时 `message` 为空字符串。后端在抢占轮次锁前先核验所有附件均属于当前 `chatId`（且 `upstream_key` 路径中的第 3 段应用 ID 与第 5 段会话 ID 严格匹配，防止共用 API key 下跨学生会话引用文件）；若某附件尚未经历过正常完成的轮次且距上传已满 50 分钟（接近上游 `MongoS3TTL` 的 1 小时临时过期时间），后端自动从本地 `attachment_chunk` 流式补传一次上游并刷新 `upstream_key`。抢占轮次成功后将附件的 `turn_id` 与 `position` 正式绑定至本轮。后台定时清扫任务每 10 分钟顺带删除上传超过 2 小时仍未绑定 `turn_id` 的中断残留记录。
+
 ## 重试与编辑重发
 
 失败轮次的重试、已停止轮次的重试以及最后一轮提问的编辑重发，在协议层共用同一个入口：`POST /api/chat` 传入可选字段 `retryOf`（被替换的旧轮次编号），同时用新生成的 `turnId` 开启新一轮。后端不限制旧轮次原先是失败、已停止还是已完成。前端界面层的按钮与回滚逻辑见 [MESSAGE_ACTIONS.md](MESSAGE_ACTIONS.md)。
 
 后端在启动新一轮前调用 `_clear_failed_turn` 同时清理本地和上游的旧轮记录：
 
-- 本地直接删除 `message` 表中属于 `retryOf` 的提问与回答两行。
+- 本地删除 `message` 表中属于 `retryOf` 的提问与回答两行；对于关联在 `retryOf` 上的附件，保留在本次 `attachmentIds` 中的附件连同编辑时新上传的附件统一迁移绑定至新 `turnId` 并更新顺序，原本属于 `retryOf` 但未包含在本次 `attachmentIds` 中的附件（即用户在编辑时移除的旧附件）则从 `attachment` 表删除并级联清理其二进制分块。
 - 上游侧调用一次 `DELETE core/chat/record/delete`，请求体传入 `contentIds: [retryOf]`。FastGPT v4.17.4 在工作流启动前即已预先创建该轮的提问和回答两条记录，两条记录的 `dataId` 均等于传入的 `responseChatItemId`（即本轮编号）。因此按该编号执行一次删除，即可完整清理已完成、中途停止或报错仅留空回答的轮次记录，且不影响其他轮次。若该编号在上游不存在，接口同样返回成功。
 - 上游删除失败时仅记录一行警告日志，新一轮请求继续执行；删除成功后同步清除本地有效期 5 秒的上游历史缓存。
 
@@ -107,7 +116,7 @@
 
 `GET /api/sessions/{id}/partial`（`read_session_partial`）用于查询当前会话是否存在正在生成的轮次：
 
-- Redis 状态为 `streaming` 时返回 HTTP 200，正文为 `{"status": "streaming", "text": "…", "turn_id": "…", "question": "…"}`。
+- Redis 状态为 `streaming` 时返回 HTTP 200，正文为 `{"status": "streaming", "text": "…", "turn_id": "…", "question": "…", "attachments": […]}`。
 - 已完成、已失败、已停止或键不存在等所有非运行状态，统一返回 HTTP 404，提示前端直接读取数据库获取最终结果。
 - Redis 连接失败时返回 HTTP 500，供前端区分「服务端确认当前无运行中轮次（404）」与「暂时无法查询状态（500）」。
 

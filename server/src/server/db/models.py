@@ -2,6 +2,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -153,3 +154,66 @@ class ChatMessage(Base):
         DateTime(timezone=True),
         server_default=func.now(),
     )
+
+
+class ChatAttachment(Base):
+    """对话上传的图片与文档附件元数据（含图片低分辨率缩略图）。
+
+    原始文件二进制数据按固定大小切块保存在 attachment_chunk 表中，避免加载会话历史或查询
+    附件归属时将大文件读入内存；图片缩略图列启用 deferred 延迟加载，仅在缩略图端点访问。
+    """
+
+    __tablename__ = "attachment"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('image', 'document')",
+            name="attachment_kind_check",
+        ),
+        Index(
+            "attachment_session_id_turn_id_idx",
+            "session_id",
+            "turn_id",
+            "position",
+        ),
+        Index(
+            "attachment_unclaimed_created_at_idx",
+            "created_at",
+            postgresql_where=text("turn_id IS NULL"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    session_id: Mapped[UUID] = mapped_column(
+        ForeignKey("session.id", ondelete="CASCADE")
+    )
+    # 绑定的对话轮次编号：文件刚上传完成时为空，待 /api/chat 发起该轮生成时绑定；
+    # 重试或编辑重发保留附件时更新为新轮次编号。
+    turn_id: Mapped[UUID | None] = mapped_column(Uuid)
+    # 同一轮次内的附件展示与发送顺序（0 至 2）。
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    kind: Mapped[str] = mapped_column(String(16))
+    name: Mapped[str] = mapped_column(String(255))
+    content_type: Mapped[str] = mapped_column(String(128))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    # 上游存储桶中的对象键，仅供服务端组装多模态对话请求与校验归属，不下发给前端。
+    upstream_key: Mapped[str] = mapped_column(String(512))
+    # 仅图片附件保存低分辨率缩略图，启用 deferred 避免常规消息列表查询附带二进制数据。
+    thumbnail: Mapped[bytes | None] = deferred(mapped_column(LargeBinary))
+    thumbnail_content_type: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+
+
+class ChatAttachmentChunk(Base):
+    """对话附件的定长二进制分块表（单块上限 4 MB，随 attachment 记录级联删除）。"""
+
+    __tablename__ = "attachment_chunk"
+
+    attachment_id: Mapped[UUID] = mapped_column(
+        ForeignKey("attachment.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary)

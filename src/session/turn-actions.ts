@@ -1,5 +1,5 @@
 import type {PartialReply} from '../api/partial.ts';
-import type {Message} from '../type/chat.ts';
+import type {ChatAttachment, Message} from '../type/chat.ts';
 import type {Locale} from '../type/locale.ts';
 import {visibleText} from './text.ts';
 
@@ -110,15 +110,18 @@ export function restoreTurn(
 }
 
 /**
- * 查找指定轮次对应的用户提问文本。
+ * 查找指定轮次对应的用户提问文本与附件列表。
  *
  * 优先按 turnId 匹配用户消息；页面刷新后从上游历史记录加载的用户消息可能不携带本地 turnId，
  * 此时回退为按消息顺序向前查找紧邻该轮助手回复的上一条用户消息。
  */
-export function questionOfTurn(messages: Message[], turnId: string): string | null {
+export function turnPayloadOf(
+  messages: Message[],
+  turnId: string,
+): {text: string; attachments: ChatAttachment[]} | null {
   const own = messages.find((message) => message.role === 'user' && message.turnId === turnId);
   if (own !== undefined) {
-    return own.text;
+    return {text: own.text, attachments: own.attachments ?? []};
   }
   const answer = messages.findIndex(
     (message) => message.role === 'assistant' && message.turnId === turnId,
@@ -126,8 +129,12 @@ export function questionOfTurn(messages: Message[], turnId: string): string | nu
   for (let index = answer - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message !== undefined && message.role === 'user') {
-      return message.text;
+      return {text: message.text, attachments: message.attachments ?? []};
     }
   }
   return null;
+}
+
+export function questionOfTurn(messages: Message[], turnId: string): string | null {
+  return turnPayloadOf(messages, turnId)?.text ?? null;
 }

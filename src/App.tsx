@@ -130,6 +130,7 @@ function ChatApp() {
   const passwordRef = useRef<ReturnType<typeof usePasswordChange> | null>(null);
   const profileApiRef = useRef<ReturnType<typeof useProfileActions> | null>(null);
   const sessionActionsRef = useRef<ReturnType<typeof useSessionActions> | null>(null);
+  const clearFilesRef = useRef<(() => void) | null>(null);
   const toastCount = useRef(0);
   const text = translations[locale];
   const active = sessions.find((session) => session.id === activeId);
@@ -155,6 +156,7 @@ function ChatApp() {
     passwordRef,
     profileApiRef,
     sessionActionsRef,
+    clearFilesRef,
   });
   const {
     auth,
@@ -180,7 +182,21 @@ function ChatApp() {
     cancelGatedLogin,
   } = authFlow;
   useMultiTabSync({enterLoginGuardedRef, setLocale, setUsername, setAvatarUrl});
-  const {sendingNew, handleDraft, showSession, showNewChat, submitMessage} = useMessageSubmit({
+  const {
+    sendingNew,
+    uploading,
+    draftFiles,
+    addDraftFiles,
+    removeDraftFile,
+    clearSessionFiles,
+    clearAllFiles,
+    validateEditFiles,
+    submitEditResend,
+    handleDraft,
+    showSession,
+    showNewChat,
+    submitMessage,
+  } = useMessageSubmit({
     locale,
     text,
     draft,
@@ -267,6 +283,9 @@ function ChatApp() {
     showNewChat,
     onStopPolling: engine.stopPolling,
     onClearPending: engine.clearPending,
+    onClearSessionFiles: (id) => {
+      clearSessionFiles(id);
+    },
   });
 
   useEffect(() => {
@@ -278,6 +297,7 @@ function ChatApp() {
     passwordRef.current = password;
     profileApiRef.current = profileApi;
     sessionActionsRef.current = sessionActions;
+    clearFilesRef.current = clearAllFiles;
   });
 
   useBootstrapSession({
@@ -303,7 +323,7 @@ function ChatApp() {
   // 输入锁定与发送锁定分离：流式生成回复期间允许用户在输入框中提前编辑追问内容，
   // 但发送操作仍需等待当前轮次结束（sendLocked 为 true 时禁用发送按钮并展示等待提示）；
   // 新对话首条消息创建会话期间（sendingNew）以及当前会话处于登录过期状态时仍锁定输入框。
-  const inputLocked = sendingNew || sessionInvalid !== null;
+  const inputLocked = sendingNew || uploading || sessionInvalid !== null;
   const sendLocked = inputLocked || activePending || historyLocked;
   // 会话级提示统一收敛至输入区分隔线上方的流内警示框区域（位于消息滚动区与输入区之间）。
   const warnings = warningsFor({
@@ -471,6 +491,8 @@ function ChatApp() {
       activePending={activePending}
       progressText={progressText}
       draft={draft}
+      draftFiles={draftFiles}
+      uploading={uploading}
       inputLocked={inputLocked}
       sendLocked={sendLocked}
       confirmLogout={confirmLogout}
@@ -495,6 +517,10 @@ function ChatApp() {
       showToast={showToast}
       updateSession={updateSession}
       handleDraft={handleDraft}
+      addDraftFiles={addDraftFiles}
+      removeDraftFile={removeDraftFile}
+      validateEditFiles={validateEditFiles}
+      submitEditResend={submitEditResend}
       submitMessage={submitMessage}
       submitLogin={submitLogin}
       signOut={signOut}

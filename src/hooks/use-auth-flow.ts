@@ -75,6 +75,7 @@ type AuthFlowDeps = {
   passwordRef: {current: ReturnType<typeof usePasswordChange> | null};
   profileApiRef: {current: ReturnType<typeof useProfileActions> | null};
   sessionActionsRef: {current: ReturnType<typeof useSessionActions> | null};
+  clearFilesRef: {current: (() => void) | null};
 };
 
 /**
@@ -107,6 +108,7 @@ export function useAuthFlow(deps: AuthFlowDeps) {
     passwordRef,
     profileApiRef,
     sessionActionsRef,
+    clearFilesRef,
   } = deps;
   const location = useLocation();
   const navigate = useNavigate();
@@ -229,6 +231,7 @@ export function useAuthFlow(deps: AuthFlowDeps) {
     passwordRef.current?.reset();
     sessionActionsRef.current?.titleSaves.current.clear();
     engineRef.current?.resetForLogin();
+    clearFilesRef.current?.();
     setLoginOffline(false);
     setLoginDetail(detail);
     setLoginSubmitting(false);
