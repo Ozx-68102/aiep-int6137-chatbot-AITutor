@@ -29,6 +29,11 @@ server {
 
     root /var/www/h2bot/dist;        # dist/ 内容所在的目录
 
+    # 头像上传（POST /api/avatar）上限为 5 MB（server/src/server/avatar.py），
+    # 对话图片与文件上传上游允许最大 500 MB。Nginx 默认请求体上限为 1 MB，
+    # 设为 600m 以容纳 500 MB 文件及 multipart 表单封装开销。
+    client_max_body_size 600m;
+
     # ① SPA 回落：
     #    依次查找静态文件（$uri）与目录（$uri/），均不存在时返回 /index.html，
     #    交由浏览器中的前端路由处理 /chat/xxx、/change-pwd 等路径。
@@ -49,10 +54,6 @@ server {
 
     # ④ 接口反向代理到本机的接口服务。
     location /api/ {
-        # 头像上传接口 POST /api/avatar 允许最大 5 MB 的图片（server/src/server/avatar.py），
-        # Nginx 默认请求体上限为 1 MB，设为 6m 为 multipart 表单头部留出余量。
-        client_max_body_size 6m;
-
         proxy_pass http://127.0.0.1:3001;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -71,7 +72,7 @@ server {
 
 Nginx 的 `location` 优先级会按预期生效：`location = /index.html` 为精确匹配，优先级最高；`/api/` 和 `/assets/` 比 `/` 前缀更长，优先命中；其余路径进入 ①，内部重写到 `/index.html` 后会再次匹配并命中 ②，附带 `Cache-Control: no-cache` 响应头。
 
-关于头像上传大小：后端 `server/src/server/avatar.py` 将单张头像上限设为 5 MB（`MAX_UPLOAD_BYTES = 5 * 1024 * 1024`），手机拍摄的 HEIC 或 JPEG 照片经常超过 1 MB。Nginx 的 `client_max_body_size` 默认值是 `1m`，如果不显式调大，超过 1 MB 的上传会在到达后端前直接被 Nginx 以 `413 Request Entity Too Large` 拦截。配置中设为 `6m`，可容纳 5 MB 原图及 `multipart/form-data` 封装开销。
+关于上传大小：后端 `server/src/server/avatar.py` 将单张头像上限设为 5 MB（`MAX_UPLOAD_BYTES = 5 * 1024 * 1024`），对话中的图片与文件上传上游允许最大 500 MB。Nginx 的 `client_max_body_size` 默认值是 `1m`，如果不显式调大，超过 1 MB 的上传会在到达后端前直接被 Nginx 以 `413 Request Entity Too Large` 拦截。配置中设为 `600m`，可容纳 500 MB 原文件及 `multipart/form-data` 封装开销，具体大小限制由后端与上游分别把关；如果单机只部署本服务，也可以直接写在 `/etc/nginx/nginx.conf` 的 `http` 块内全局生效。
 
 ## 部署步骤
 
@@ -105,7 +106,7 @@ curl http://你的域名/api/status
 | 刷新 `/chat/xxx`、`/admin`、`/change-pwd` 返回 404 | 未配置 SPA 回落 | 检查 ① 的 `try_files` |
 | 页面白屏，控制台报 JS/CSS 404 | `root` 目录层级指错 | 确认 `index.html` 和 `assets/` 直接位于 `root` 目录下 |
 | 页面能打开但登录报无法连接服务器 | `/api/` 未配反向代理，或后端未启动 | 检查 ④，确认本机 `127.0.0.1:3001` 有进程监听 |
-| 上传超过 1 MB 的头像失败（HTTP 413） | Nginx 默认 `client_max_body_size` 为 1 MB | 在 ④（或 `server` 块）加上 `client_max_body_size 6m;` 并 reload |
+| 上传超过 1 MB 的头像或文件失败（HTTP 413） | Nginx 默认 `client_max_body_size` 为 1 MB | 在 `server` 块（或 ④）加上 `client_max_body_size 600m;` 并 reload（注意内层会覆盖外层 `http` 块） |
 | 提问后等待数秒正文才开始显示 | 上游正常行为 | FastGPT 生成完整答案后才输出正文，见 [FASTGPT_API.md](FASTGPT_API.md)「流式行为」 |
 | `/api/chat` 直到请求结束才收到第一个字节 | Nginx 代理缓冲未关闭 | 确认 ④ 包含 `proxy_buffering off;` 且上层无覆盖配置 |
 | 发布新版后用户仍看到旧页面 | `index.html` 被缓存 | 检查 ②，并排查外层网关或 CDN 是否缓存了 HTML |
