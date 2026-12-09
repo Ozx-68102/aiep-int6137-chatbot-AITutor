@@ -48,9 +48,9 @@
 
 在一次实测中提交提问后连续快速刷新页面十余次（当时每次刷新均直接请求 FastGPT 拉取完整会话历史），上游 `maas.eduhk.hk` 在数秒后开始报 `httpx2.ConnectTimeout`（TCP 握手超时），连带导致对话流本身也读取失败。针对同时暴露的三项问题分别做了处理：
 
-1. 每次刷新都拉取上游历史容易在高频刷新下造成数十个并发请求，随后在后端 `history.py` 增加了 5 秒进程内缓存（实测连续刷新 10 次仅请求上游 2 次）；后续引入本地 `message` 表后，常规读取历史已改为直接查询本地 PostgreSQL，仅在旧会话首次回填时请求上游。
-2. 单次连接失败在通用异常处理器和 uvicorn 层各输出一遍完整异常堆栈，单次报错产生约 250 行日志。随后在 `upstream/client.py` 中将连接与读取超时统一捕获并转换为 `FastGPTError` 返回 502，并在通用异常处理器（现位于 `server/src/server/errors.py`）中改为仅记录单行错误摘要。
-3. 上游历史服务故障时，`server/src/server/history.py` 统一返回可读的中文错误提示「对话历史服务暂时不可用，请稍后重试」。
+1. 每次刷新都拉取上游历史容易在高频刷新下造成数十个并发请求，随后在后端 `history.py`（现位于 `server/src/server/chat/history.py`）增加了 5 秒进程内缓存（实测连续刷新 10 次仅请求上游 2 次）；后续引入本地 `message` 表后，常规读取历史已改为直接查询本地 PostgreSQL，仅在旧会话首次回填时请求上游。
+2. 单次连接失败在通用异常处理器和 uvicorn 层各输出一遍完整异常堆栈，单次报错产生约 250 行日志。随后在 `upstream/client.py` 中将连接与读取超时统一捕获并转换为 `FastGPTError` 返回 502，并在通用异常处理器（现位于 `server/src/server/core/errors.py`）中改为仅记录单行错误摘要。
+3. 上游历史服务故障时，`server/src/server/chat/history.py` 统一返回可读的中文错误提示「对话历史服务暂时不可用，请稍后重试」。
 
 ## 2026-10-30 Safari 的网站图标
 
@@ -65,7 +65,7 @@ Safari 在 26 版本之前不支持 SVG 格式的 favicon（据 [caniuse](https:
 - 该行建立独立的层叠上下文（stacking context），行内 `fixed z-50` 的「更多」菜单层级被限制在该行内部，排在其下方的相邻会话行会覆盖在菜单上方，点击「重命名」或「删除」实际触发的是下一行会话；
 - 带 `transform` 的元素会成为内部 `position: fixed` 子元素的包含块（containing block），导致 `fixed` 菜单改为相对于当前会话行定位，不再相对于浏览器视口定位。
 
-因此行级操作菜单（`SessionRow.tsx`）和语言菜单统一改用 `createPortal` 挂载到 `document.body` 下，使用触发按钮的 `getBoundingClientRect()` 按视口坐标计算 `top` 与 `right`，点击外部关闭菜单的判断也同步检查菜单节点和触发按钮两端。凡是位于带 `transform` 动画容器内的弹出层，均须采用 `createPortal`，不能改用依赖行内定位的 daisyUI `dropdown`。
+因此当时行级操作菜单（`SessionRow.tsx`）和语言菜单统一改用 `createPortal` 挂载到 `document.body` 下，使用触发按钮的 `getBoundingClientRect()` 按视口坐标计算 `top` 与 `right`，点击外部关闭菜单的判断也同步检查菜单节点和触发按钮两端。后来语言菜单（`LanguageMenu.tsx`）因不处于带 `transform` 的会话行容器内，已改回 `relative` 加 `absolute` 的行内定位；凡是位于带 `transform` 动画容器内的弹出层（如 `SessionRow.tsx`），仍须采用 `createPortal`，不能改用依赖行内定位的 daisyUI `dropdown`。
 
 ## 2026-10-31 接口服务不可达时，页面通过本地缓存保留用户名与界面语言
 
@@ -81,7 +81,7 @@ Safari 在 26 版本之前不支持 SVG 格式的 favicon（据 [caniuse](https:
 
 FastAPI 中普通 `def` 路由由框架自动放入线程池运行，但 `async def` 路由如果在协程体内直接调用同步的 `with db_session()`，会阻塞主事件循环，导致正在流式转发的回答无法及时推送，并发到达的停止请求也无法被及时调度（当时受影响的异步路由为 `/api/chat`、`/api/sessions/{id}/abort`、`/api/sessions/{id}/messages` 和 `DELETE /api/sessions/{id}`）。
 
-本机实测 PostgreSQL 单次查询中位耗时 0.30 毫秒（首次建连峰值 78 毫秒），而本地 Redis 单次写入中位耗时仅 0.09 毫秒。修复方式是将异步路由和异步中间件中的同步数据库读写与 Argon2id 计算统一通过 `await asyncio.to_thread(...)` 提交至工作线程执行（如 `security/accounts.py` 的 `authorize_session`、`routes/auth.py` 的登录与改密事务、`middleware.py` 的令牌续期等），后续 Redis 客户端也切换到了原生的 `redis.asyncio`。改由线程池执行后，停止请求从发出到返回的实测耗时约为 17 毫秒。
+本机实测 PostgreSQL 单次查询中位耗时 0.30 毫秒（首次建连峰值 78 毫秒），而本地 Redis 单次写入中位耗时仅 0.09 毫秒。修复方式是将异步路由和异步中间件中的同步数据库读写与 Argon2id 计算统一通过 `await asyncio.to_thread(...)` 提交至工作线程执行（现位于 `auth/accounts.py` 的 `authorize_session`、`api/auth.py` 的登录与改密事务、`auth/middleware.py` 的令牌续期等），后续 Redis 客户端也切换到了原生的 `redis.asyncio`。改由线程池执行后，停止请求从发出到返回的实测耗时约为 17 毫秒。
 
 ## 2026-10-31 沙箱与宿主终端的 pnpm store 路径不一致导致 ERR_PNPM_UNEXPECTED_STORE
 
@@ -115,7 +115,7 @@ FastAPI 中普通 `def` 路由由框架自动放入线程池运行，但 `async 
 
 查阅 `starlette/formparsers.py` 源码确认：`MultiPartParser` 的 `max_part_size`（默认 1 MB）仅限制普通文本表单字段，文件字段写入的是 `SpooledTemporaryFile`（超过 1 MB 自动溢写到磁盘临时文件），Starlette 自身未对上传文件设置总字节数上限。
 
-因此上传文件体积上限必须由应用层代码与前置反向代理的 `client_max_body_size` 共同控制：`server/src/server/avatar.py` 读取上传字节流并按 `MAX_UPLOAD_BYTES = 5 * 1024 * 1024` 拦截超限文件。
+因此上传文件体积上限必须由应用层代码与前置反向代理的 `client_max_body_size` 共同控制：`server/src/server/auth/avatar.py` 读取上传字节流并按 `MAX_UPLOAD_BYTES = 5 * 1024 * 1024` 拦截超限文件。
 
 ## 2026-11-02 部署的 Redis 只放行 `h2botapp-chat:*` 前缀，新键空间会静默失效
 
@@ -188,7 +188,7 @@ LayerFS 产生的 merge 提交中，`parent` 指向被合入的源分支最新�
 
 为将「检查会话是否已有轮次在运行并登记本轮」实现为原子操作，最初使用了 `redis` 客户端的 `register_script`（底层发送 `EVALSHA` 执行 Lua 脚本）。部署到真实环境测试时立即触发 `NoPermissionError: User h2bot_app has no permissions to run the 'evalsha' command`：生产环境 Redis 用户的命令白名单仅包含基础键值命令，不含 Lua 脚本命令（连 `INFO` 也未授权）；而在「Redis 报错即降级放行」的容错逻辑下，该权限异常直接导致并发单轮限制静默失效，并发双发请求全部放行。
 
-随后在 `server/src/server/reply_store.py` 的 `claim_round` 中改用单条 `SET <状态键> streaming EX <ttl> GET` 命令（Redis 6.2 起支持，生产环境为 8.10.2）：写入新状态的同时原子返回旧状态，旧值为 `streaming` 即判定占用失败并返回 409。全流程仅使用已验证有权限的 `SET`、`GET`、`DEL`、`SCAN`、`EXPIRE`、`APPEND`。在本项目中引入任何此前未调用过的 Redis 命令前，均须先使用真实的 `h2bot_app` 账号实测，并核查日志中有无降级警告。
+随后在 `server/src/server/chat/reply_store.py` 的 `claim_round` 中改用单条 `SET <状态键> streaming EX <ttl> GET` 命令（Redis 6.2 起支持，生产环境为 8.10.2）：写入新状态的同时原子返回旧状态，旧值为 `streaming` 即判定占用失败并返回 409。全流程仅使用已验证有权限的 `SET`、`GET`、`DEL`、`SCAN`、`EXPIRE`、`APPEND`。在本项目中引入任何此前未调用过的 Redis 命令前，均须先使用真实的 `h2bot_app` 账号实测，并核查日志中有无降级警告。
 
 ## 2026-11 上游回答内嵌 Base64 SVG 图片的前端白名单清理
 

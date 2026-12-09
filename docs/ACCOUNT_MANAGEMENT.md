@@ -27,9 +27,9 @@ cookie 续期、令牌表定时清扫、失败限流、Turnstile 人机验证与
 - 不允许包含当前用户名（不区分大小写，违规提示「密码不能包含用户名」），也不允许命中静态弱口令拒绝名单（如 `123456`、`qwerty` 等，命中时提示「该密码过于常见，请重新设置」；前后端各维护一份相同清单，修改时需两处同步）。
 - 初始化预设密码（`test01`、`admin`）及控制台重置生成的 10 位随机字母数字密码豁免上述复杂度策略，但都会设置 `must_change_password = True`，要求学生在聊天页首次登录时先修改为符合上述规则的新密码。
 
-共用密码模块 `server/src/server/auth/passwords.py` 提供五个函数：`hash_password(password)`、`verify_password(stored_hash, password)`、`needs_rehash(stored_hash)`、`generate_password(length)` 和返回中文错误原因的 `check_password_policy(password, username, *, min_length=...)`。
+共用密码模块 `server/src/server/auth/passwords.py` 提供六个公开函数：`min_length_for_role(role)`、`hash_password(password)`、`verify_password(stored_hash, password)`、`needs_rehash(stored_hash)`、`generate_password(length)` 和返回中文错误原因的 `check_password_policy(password, username, *, min_length=...)`。
 
-前端密码强度条（`src/components/settings/password-strength.ts` 与 `PasswordStrength.tsx`）采用 `zxcvbn-ts`，按字典加常见模式估算破解猜测次数，将 0 到 4 分映射为「太弱 / 弱 / 一般 / 强」四档：加载 `common`、`en`、`zh` 三个官方词库，并针对官方 `zh` 包 `commonWords` 带声调导致无法匹配无声调拼音连写的问题，补充了约 70 条常见拼音弱口令词表（实测见 [FINDINGS.md](FINDINGS.md) 2026-11-03 条目）。词库在打开设置密码界面时动态加载，首屏主包仅增加约 9 kB。当输入未达最小长度、包含用户名或命中静态弱口令名单时，直接显示「太弱」；其余情况下强度分仅作参考建议，不阻止提交。
+前端密码强度条（`src/components/settings/password-strength.ts` 与 `PasswordStrength.tsx`）采用 `zxcvbn-ts`，按字典加常见模式估算破解猜测次数，将 0 到 4 分映射为「太弱 / 弱 / 一般 / 强」四档：加载 `common`、`en`、`zh` 三个官方词库，并针对官方 `zh` 包 `commonWords` 带声调导致无法匹配无声调拼音连写的问题，补充了 81 条常见拼音弱口令词表（实测见 [FINDINGS.md](FINDINGS.md) 2026-11-03 条目）。词库在打开设置密码界面时动态加载，首屏主包仅增加约 9 kB。当输入未达最小长度、包含用户名或命中静态弱口令名单时，直接显示「太弱」；其余情况下强度分仅作参考建议，不阻止提交。
 
 ### 自助改密与首次登录强制改密
 

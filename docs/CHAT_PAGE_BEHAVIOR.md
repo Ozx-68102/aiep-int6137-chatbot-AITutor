@@ -9,7 +9,7 @@ SSE 帧协议与后端轮次状态见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROT
 [ChatMain.tsx](../src/components/chat/ChatMain.tsx) 里的消息滚动容器按距离底部的像素判断跟随状态：
 
 - 滚动条距离底部 48px 以内视为贴底。处于贴底状态时，消息内容增长会自动滚动到底部；用户手动向上滚动超出 48px 后立即停止自动跟随。
-- 未贴底时，消息区右下角显示圆形「回到底部」按钮（`btn btn-circle btn-ghost` 加 lucide `ArrowDown`，`aria-label` 与 `title` 使用 `backToBottom` 词条）。点击后直接滚动至底部，不使用平滑滚动，避免平滑滚动途中的中间位置将贴底状态误判回未贴底。
+- 未贴底时，消息区底部居中显示圆形「回到底部」按钮（`btn btn-circle btn-ghost bg-base-100 shadow` 加 lucide `ArrowDown`，`aria-label` 与 `title` 使用 `backToBottom` 词条）。点击后直接滚动至底部，不使用平滑滚动，避免平滑滚动途中的中间位置将贴底状态误判回未贴底。
 - 切换会话时，`App` 通过 `key` 重新挂载整个 `ChatMain`，贴底状态随之重置。
 
 ## 等待气泡与进度显示
@@ -17,7 +17,7 @@ SSE 帧协议与后端轮次状态见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROT
 发出提问后、首个回答正文字节到达前展示的三个点思考气泡（[ThinkingBubble.tsx](../src/components/chat/ThinkingBubble.tsx)）：
 
 - 气泡容器带 `role="status"`，`aria-label` 按当前界面语言播报「正在思考」。
-- 收到后端转发的 `event: progress` 帧后，上游工作流节点名称原样显示在思考气泡下方，不做多语言映射（2026-11-05 维护者确定：目标用户为香港本地小三学生，上游自带的繁体节点名可直接使用）；首个进度帧到达前显示默认的「正在思考」。
+- 收到后端转发的 `event: progress` 帧后，上游工作流节点名称原样显示在思考气泡下方，不做多语言映射（2026-11-05 维护者确定：目标用户为香港本地小三学生，上游自带的繁体节点名可直接使用）；首个进度帧到达前气泡下方不显示文字，只保留三点加载动画，`text.thinking`（「正在思考」）仅写入气泡 `aria-label` 与外部 `sr-only` 状态区供读屏播报。
 - 进度文字按会话保存在 `progressBySession`（[use-turn-engine.ts](../src/hooks/use-turn-engine.ts)），只保留当前会话最新收到的一条节点名。首个正文增量到达、流结束或发送流程进入 `finally` 时清空该会话的进度文字；本来为空时保持原引用不变，不触发多余渲染。
 - 气泡下方的节点进度文字标记为 `aria-hidden="true"`，仅作视觉展示，避免节点快速切换时打断读屏软件。
 
@@ -28,7 +28,7 @@ SSE 帧协议与后端轮次状态见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROT
 - 轮次引擎在本轮首个正文增量到达（`onDelta`）时即将消息 id 加入 `presentIds`（[use-turn-engine.ts](../src/hooks/use-turn-engine.ts)），不等待 `done` 帧才登记，避免全文先闪现一帧再从头重新播放。定时器固定每 60 毫秒推进一次；目标总时长按 `clamp(文本长度 × 15 毫秒, 1 秒, 3 秒)` 计算（短回答至少播放 1 秒，长回答最多 3 秒），换算为总步数后限制在 17 到 50 步之间。每步推进字符数为 `ceil(全文长度 / 总步数)`，每步按最新文本长度实时重算，即使上游分两帧送达也能按原定步数播放完毕；最多 50 步的上限同时将 `MarkdownText` 的重解析次数控制在低开销范围内。
 - 历史记录、刷新页面恢复的消息、断线补查拉取的消息均不加入 `presentIds`，直接完整显示。本轮若以停止、失败或异常断流结束，引擎立即从 `presentIds` 移除该消息 id，组件直接派生出非播放态，停止定时器并在当帧显示已收到的全部文本。系统开启 `prefers-reduced-motion`（减弱动态效果）的用户同样不播放动画，直接显示全文。
 - 模块级集合 `everStarted` 记录单次页面生命周期内已启动过播放的消息 id，切换到其他会话再切回时（`ChatMain` 重新挂载）不会重复播放；刷新整个页面后集合清空，而刷新读取的历史消息本就不进入 `presentIds`。
-- 播放期间视觉渐显层设为 `aria-hidden="true"`，并在同级渲染一个 `sr-only` 的完整文本节点，使读屏软件一次性读取全文而不会每 60 毫秒重复朗读；播放结束后移除双层包装，DOM 结构与静态消息完全相同。底层 `message.text` 从初始时刻起即为完整文本，播放途中点击复制、点赞点踩或触发错误边界降级时获取的均为全文。
+- 播放期间视觉渐显层设为 `aria-hidden="true"`，并在同级渲染一个 `sr-only` 的完整文本节点，使读屏软件一次性读取全文而不会每 60 毫秒重复朗读；播放结束后移除双层包装，DOM 结构与静态消息完全相同。底层 `message.text` 从初始时刻起即为完整文本，播放途中点击复制或点赞点踩获取的均为全文；助手气泡触发错误边界降级时，会先经 `degradedText` 剔除内嵌 SVG Base64 和 `echarts` JSON 后再展示纯文本正文。
 - 播放期间消息数组长度不变，仅单个气泡高度每 60 毫秒增长，因此 `TypewriterText` 每步都会触发 `onReveal` 回调通知滚动容器：若当前仍处于贴底状态则继续滚动到底部，一旦用户向上滚动离开贴底区间则立即停止跟随。
 
 ### 回答里的图片
@@ -38,7 +38,7 @@ SSE 帧协议与后端轮次状态见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROT
 - 整条回答先交给 Markdown 解析器定位图片语法节点，将长串 `data:` 地址替换为短占位标记，生成「播放文本」。打字机仅对播放文本按字符切片，避免在数千字符的 Base64 字符串中间截断而导致界面短暂显示未闭合的原始编码字符；依靠语法树识别也能确保代码块内作为示例出现的 `![…](…)` 不会被误判为图片。
 - 方括号内的图片说明使用比正文小一号的灰字（`base-content` 加 0.6 透明度）置于图片下方。打字机播放期间先逐字显示这行图注，待整条消息的文本全部播放完毕后，图片才在对应位置渲染；历史消息、刷新恢复或开启减弱动态效果时直接同时显示图片和图注。
 - 前端仅接受 `data:image/svg+xml;base64,` 开头的地址，外部链接、`png` 等其他格式一概不加载。地址先做 Base64 解码并按 XML 解析，再交给 DOMPurify 按 SVG 白名单清理并重新编码为 `data:` 地址：`<script>`、`onload` 等事件属性、`foreignObject`、`<set>`、`<animate>` 均被剔除；DOMPurify 默认保留的外部引用（如 `<image href="http://…">`、样式里的 `@import url(…)`）也会额外清除，仅保留指向 SVG 内部元素的 `url(#…)`（供渐变等使用）。解码、XML 解析或校验未通过时，仅显示图注和一行「图片无法显示」，不暴露原始地址。
-- Markdown `alt` 文本显式渲染为图注；`alt` 为空时按界面语言显示「图片」，不回退显示地址。独占一个段落的图片渲染为 `<figure>` 加 `<figcaption>`（避免把块级 `<figure>` 嵌进 `<p>` 标签），与文字同段的内联图片保持行内元素。图片加载完成那一帧同样触发 `onReveal` 回调维持贴底跟随。
+- Markdown `alt` 文本非空时显式渲染为图注；`alt` 为空时不渲染可见图注，仅按界面语言将「图片」填入 `<img alt>` 作为无障碍替代文本，不回退显示地址。独占一个段落的图片渲染为 `<figure>` 加 `<figcaption>`（避免把块级 `<figure>` 嵌进 `<p>` 标签），与文字同段的内联图片保持行内元素。图片加载完成那一帧同样触发 `onReveal` 回调维持贴底跟随。
 - 打字机时长计算和播放期 `sr-only` 读屏文本均基于移除 Base64 地址后的播放文本，不会朗读 Base64 编码内容；复制按钮也会将内嵌图整段剔除（见下文「复制只复制可见文本」）。
 
 ### 回答里的 ECharts 图表
@@ -101,21 +101,21 @@ SSE 帧协议与后端轮次状态见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROT
 ## 轮询与断线补查
 
 - [src/session/poll.ts](../src/session/poll.ts) 的 `startPartialPolling` 每 500 毫秒请求一次 `GET /api/sessions/{id}/partial`。返回 200 时将已生成的部分文本更新到界面并排入下一周期；返回 404（服务端确认已不在生成状态）或 401（登录态失效）时停止轮询，交由回调分别刷新数据库最终记录或进入会话过期流程；遇到网络错误则继续在下一周期重试。标签页切入后台（`document.hidden`）期间暂停发送请求，切回前台时立即补查一次。
-- [use-service-status.ts](../src/hooks/use-service-status.ts) 监听到浏览器 `offline` 事件时立即显示服务不可用警示横幅，不等待常规 30 秒轮询。监听到 `online` 事件后，前端会先保留警示横幅并主动请求 `GET /api/status` 验证服务器确实可达，确认可达后再收起横幅；验证失败时按 1 秒、2 秒、4 秒……上限 15 秒指数退避重试。每次触发 `offline` 或新的 `online` 事件都会递增内部计数器 `confirmGeneration` 使旧探测循环失效，且探测进行期间常规 30 秒定时检查与页面可见性检查均暂停执行，确保同一时刻仅有一个 `/api/status` 探测流程运行。探测成功后重置 30 秒定时器，并在 `window` 上派发 `h2bot:network-ok` 事件。
+- [use-service-status.ts](../src/hooks/use-service-status.ts) 每 30 秒执行一次常规健康检查，首次探测失败时不立即显示横幅，而是延迟 1.5 秒复查一次，连续失败才标记为不可达，以过滤短暂的网络抖动。监听到浏览器 `offline` 事件时立即显示服务不可用警示横幅，不等待常规轮询。监听到 `online` 事件后，前端会先保留警示横幅并主动请求 `GET /api/status` 验证服务器确实可达，确认可达后再收起横幅；验证失败时按 1 秒、2 秒、4 秒……上限 15 秒指数退避重试。每次触发 `offline` 或新的 `online` 事件都会递增内部计数器 `confirmGeneration` 使旧探测循环失效，且探测进行期间常规 30 秒定时检查与页面可见性检查均暂停执行，确保同一时刻仅有一个 `/api/status` 探测流程运行。探测成功后重置 30 秒定时器，并在 `window` 上派发 `h2bot:network-ok` 事件。
 - 服务恢复在线后，`use-service-status.ts` 的 `refreshWorkspace` 重新拉回的会话列表不含各会话已加载的消息数组（每项的 `messages` 为空、`messagesKnown` 为假）。前端按会话 id 合并更新，不整表覆盖：标题和置顶时间取服务端最新值，已加载过的 `messages` 与 `messagesKnown` 保留本地已有数据（服务器上已删除的会话照常移除），避免因 `use-thread-loader.ts` 的 `loadedThreads` 已记录加载过而导致当前聊天区变成空白。
 - `h2bot:network-ok` 有两处订阅方：一是 500 毫秒续传轮询，收到事件后立即结束当前等待周期并发起一次 `/partial` 请求；二是轮次引擎的断线补查 `catchUp`（[use-turn-engine.ts](../src/hooks/use-turn-engine.ts)），遍历所有仍处于等待回答状态的会话调用 `refreshThread` 同步进度（跳过当前标签页正在直接读取 SSE 流的会话，避免覆盖实时流）。
 - 从上游回填的早期会话消息没有 `turnId`；若遇到等待状态的消息无 `turnId`，`applyPartialText` 退回使用 `message.id` 定位该条等待中的消息。
 
 ## 超时与重试
 
-- [http.ts](../src/api/http.ts) 与 [failure.ts](../src/api/failure.ts) 将请求异常分为两类：请求未发出、网络断开、请求超时，或收到非 2xx 响应且响应体无法解析出 JSON `detail`（如网关 502 HTML 错误页），归为传输与服务不可达错误，显示「无法连接到服务器」警示横幅；服务器返回了 HTTP 响应（如 200）但正文并非合法 JSON 或字段结构不符合接口约定，则归为响应格式错误，保留真实 HTTP 状态码，单独提示「服务器响应格式异常，请稍后重试或刷新页面」，且不显示连接中断横幅。只有纯传输失败才会触发自动重试。
+- [http.ts](../src/api/http.ts) 与 [failure.ts](../src/api/failure.ts) 将请求异常分为两类：请求未发出、网络断开、请求超时，或收到 5xx 响应且响应体无法解析出 JSON `detail`（如网关 502 HTML 错误页），归为传输与服务不可达错误，显示「无法连接到服务器」警示横幅；服务器返回了 HTTP 响应（如 200）但正文并非合法 JSON 或字段结构不符合接口约定，则归为响应格式错误，保留真实 HTTP 状态码，单独提示「服务器响应格式异常，请稍后重试或刷新页面」，且不显示连接中断横幅。只有纯传输失败才会触发自动重试。
 - 普通 JSON 接口请求超时为 15 秒；`FormData`（头像上传）超时为 60 秒；对话附件上传（[attachments.ts](../src/api/attachments.ts)，最大支持 500 MB）单独设置 15 分钟超时（均使用 `AbortSignal.timeout`，超时归入 `TransportError`）。
 - `/api/chat` 流式请求不设整轮总时长上限，改为在 [chat.ts](../src/api/chat.ts) 的读取循环里维护一个 60 秒空闲定时器，每收到任意底层字节（包括后端每 15 秒发出的 `: ping` 心跳帧）就重置计时。连续 60 秒无任何字节到达（如移动网络切换导致的半开连接）时前端主动中止读取，已收到过正文则转入 `/partial` 续传核对，未收到正文则探测该轮在服务端的状态。
-- 只有幂等的 `GET` 请求默认开启传输失败自动重试（最多 4 次，间隔 300 毫秒）；`POST`、`PATCH`、`DELETE`（登录、建会话、发消息、停止、改名、置顶）默认只发一次，防止网络抖动造成重复创建或状态翻转，除非调用点显式传入 `retry: true`。
+- 只有幂等的 `GET` 请求默认开启传输失败自动重试（总共最多尝试 4 次，即首次请求加最多重试 3 次，间隔 300 毫秒）；`POST`、`PATCH`、`DELETE`（登录、建会话、发消息、停止、改名、置顶）默认只发一次，防止网络抖动造成重复创建或状态翻转，除非调用点显式传入 `retry: true`。
 
 ## 错误边界与降级
 
-- [BubbleBoundary](../src/components/chat/BubbleBoundary.tsx) 包裹每条消息气泡：若某条消息触发 Markdown、KaTeX 或自定义渲染组件抛错，只有该气泡降级为纯文本展示原始 `message.text`，同会话其他消息和输入框照常工作。
+- [BubbleBoundary](../src/components/chat/BubbleBoundary.tsx) 包裹每条消息气泡：若某条消息触发 Markdown、KaTeX 或自定义渲染组件抛错，只有该气泡降级为纯文本（助手气泡经 `degradedText` 剔除内嵌图片 Base64 与 `echarts` JSON 后展示正文，用户气泡直接展示原文本），同会话其他消息和输入框照常工作。
 - [PageBoundary](../src/components/shell/PageBoundary.tsx) 包裹在 `App` 根节点外：非消息区的渲染异常会展示整页错误提示「页面发生错误」（`pageError`）和「刷新页面」（`refreshPage`）按钮。
 - `/admin` 控制台通过 `React.lazy` 和 `Suspense` 按需加载（加载占位为同底色的 `h-full bg-base-200` 空白块）。新版本发布后，若已打开的旧页面请求已被替换的旧哈希 JS 分块，Vite 会触发 `vite:preloadError` 事件；位于 `PageBoundary` 外层的 `ChunkFailureToast` 捕获该事件后弹出三语 Toast「检测到新版本，请刷新页面以更新」（`newVersionRefresh`，单次页面生命周期仅弹出一次，置于错误边界外层以确保懒加载报错进入错误边界时 Toast 依然可见）。
 
@@ -197,4 +197,4 @@ SSE 帧协议与后端轮次状态见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROT
 ## 已知限制
 
 - 处于原页保留的会话过期状态（`sessionInvalid`）时，用户在侧栏或设置弹窗中触发的 401 会被 `enterLoginGuarded` 拦截以保护当前会话与草稿不被清空，但该次操作不会额外弹出单独的错误说明，统一由底部的常驻过期警示条提示重新登录。
-- 滚动贴底自动跟随目前覆盖了新消息进入、编辑框增高、打字机每步播放（`onReveal`）以及内嵌 SVG 图片和 ECharts 图表绘制完成那一帧；代码高亮分块延迟加载、KaTeX 公式排版或思考气泡下方进度文字换行引起的高度变化不会重新触发自动滚底，用户可点击右下角悬浮的「回到底部」按钮。
+- 滚动贴底自动跟随目前覆盖了新消息进入、编辑框增高、打字机每步播放（`onReveal`）以及内嵌 SVG 图片和 ECharts 图表绘制完成那一帧；代码高亮分块延迟加载、KaTeX 公式排版或思考气泡下方进度文字换行引起的高度变化不会重新触发自动滚底，用户可点击底部居中悬浮的「回到底部」按钮。

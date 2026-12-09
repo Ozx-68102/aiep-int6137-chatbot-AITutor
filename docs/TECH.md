@@ -40,8 +40,8 @@ npm install -g pnpm
 - 代码检查：`oxlint` 1.89.0，配合 `oxlint-tailwindcss` 1.16.0、`oxlint-tsgolint` 7.0.2005，执行命令为 `pnpm lint`。
 - 格式化：`oxfmt` 0.75.0，配置在 `.oxfmtrc.json`。`pnpm fmt` 修改格式，`pnpm fmt:check` 仅检查格式不修改文件。`pnpm check` 依次运行 `oxlint`、`oxfmt --check` 和 `pnpm exec tsc --noEmit`。
 - 类型检查与构建：`pnpm build`（等价于 `pnpm exec tsc --noEmit && vite build`），产物输出到已忽略的 `dist/`。
-- 构建分块配置：`vite.config.ts` 使用 Vite 8（rolldown 内核）的 `build.rolldownOptions.output.codeSplitting.groups` 拆分第三方包（旧 `manualChunks` 已废弃），拆出 `vendor-react`（react、react-dom、scheduler、react-router，实测约 254.7 kB）和 `vendor-markdown`（react-markdown、remark、rehype、micromark、katex，约 413.6 kB；与代码高亮共用的 14 个底层包排除在分组外，保证高亮分块约 45.6 kB 独立按需加载），首屏主块约 182.7 kB；`/admin` 控制台通过 `React.lazy` 拆为独立分块（`AdminConsole-*.js` 约 15.0 kB，gzip 约 3.9 kB），ECharts（约 586.6 kB，gzip 约 199.3 kB）与 zxcvbn 字典（4 个分块）也都按需加载。`build.sourcemap` 设为 `'hidden'`，构建时生成 `.map` 文件但不在 JS 末尾写 `sourceMappingURL` 注释，`pnpm run deploy`（`scripts/deploy-upload.sh`）上传产物时会排除 `*.map`。
-- 多语言文案（i18n）：按功能拆分在 `src/i18n/` 下的 `index`、`common`、`chat`、`auth`、`admin`、`errors`、`format` 七个文件里，每个文件内简体中文、繁体中文、英文并排维护。类型由简体中文对象通过 `typeof` 推导为 `Messages`，繁体中文和英文对象在分域文件与 `index.ts` 汇总处都做显式类型约束，漏掉任何一个键都会在 `tsc` 编译阶段报错。带参数的文案用 `src/i18n/format.ts` 的 `format(template, {name})` 做具名插值。接口错误映射规则在 `src/api/failure.ts` 和 `src/i18n/errors.ts`：简体中文界面优先直接显示后端返回的中文 `detail`；英文和繁体中文界面按 HTTP 状态码映射本地化文案（覆盖 403、404、408、422、429、500、502、503，401 按 `reason` 区分 `expired` 和 `disabled`），未命中的状态码再回退显示 `detail`。修改密码页客户端校验的简体中文提示与后端 `check_password_policy` 保持逐字一致。
+- 构建分块配置：`vite.config.ts` 使用 Vite 8（rolldown 内核）的 `build.rolldownOptions.output.codeSplitting.groups` 拆分第三方包（旧 `manualChunks` 已废弃），拆出 `vendor-react`（react、react-dom、scheduler、react-router，实测约 254.7 kB）和 `vendor-markdown`（react-markdown、remark、rehype、micromark、katex，约 413.6 kB；与代码高亮共用的 14 个底层包排除在分组外，保证高亮分块约 45.6 kB 独立按需加载），首屏主块约 201.2 kB；`/admin` 控制台通过 `React.lazy` 拆为独立分块（`AdminConsole-*.js` 约 15.0 kB，gzip 约 3.9 kB），ECharts（约 586.6 kB，gzip 约 199.3 kB）与 zxcvbn 字典（4 个分块）也都按需加载。`build.sourcemap` 设为 `'hidden'`，构建时生成 `.map` 文件但不在 JS 末尾写 `sourceMappingURL` 注释，`pnpm run deploy`（`scripts/deploy-upload.sh`）上传产物时会排除 `*.map`。
+- 多语言文案（i18n）：按功能拆分在 `src/i18n/` 下的 `index`、`common`、`chat`、`auth`、`admin`、`errors`、`format` 七个文件里，每个文件内简体中文、繁体中文、英文并排维护。类型由简体中文对象通过 `typeof` 推导为 `Messages`，繁体中文和英文对象在分域文件与 `index.ts` 汇总处都做显式类型约束，漏掉任何一个键都会在 `tsc` 编译阶段报错。带参数的文案用 `src/i18n/format.ts` 的 `format(template, {name})` 做具名插值。接口错误映射规则在 `src/api/failure.ts` 和 `src/i18n/errors.ts`：简体中文界面优先直接显示后端返回的中文 `detail`；英文和繁体中文界面按 HTTP 状态码映射本地化文案（覆盖 403、404、408、413、422、429、500、502、503，401 按 `reason` 区分 `expired` 和 `disabled`，响应格式异常由 `UnexpectedResponseError` 单独映射），未命中的状态码再回退显示 `detail`。修改密码页客户端校验的简体中文提示与后端 `check_password_policy` 保持逐字一致。
 - 部署：真实路径路由要求托管服务器配置 SPA 回落（未知路径返回 `index.html`），完整配置见 [NGINX_SPA_DEPLOYMENT_GUIDE.md](NGINX_SPA_DEPLOYMENT_GUIDE.md)。
 - 测试脚本：`pnpm test` 只打印「本项目不使用测试框架，见 AGENTS.md」并以状态码 0 退出。仓库没有自动化测试。
 
@@ -52,9 +52,9 @@ npm install -g pnpm
 - 语言与包管理：Python 3.13，uv 0.12.13（构建后端 `uv_build`）。
 - Web 框架：FastAPI 0.162.0（底层 Starlette 1.10.0），通过 uvicorn 0.54.0 启动，只监听 `127.0.0.1:3001`；表单与文件上传解析依赖 `python-multipart` 0.0.33。访问上游 FastGPT 使用 `httpx2` 2.16.0 的异步客户端，URL 用 `furl` 2.1.4 拼接。
 - 数据库：PostgreSQL 18.6（Homebrew），驱动 `psycopg` 3.3.6，ORM 为 SQLAlchemy 2.1.6。
-- 数据库迁移：Alembic 1.20.1，脚本在 `server/migrations/`（`0001` 为 `login_token.expires_at` 索引，`0002` 为 `account.must_change_password` 列）。表结构改动统一新增迁移脚本，规范见 [server/AGENTS.md](../server/AGENTS.md)「迁移」一节。
+- 数据库迁移：Alembic 1.20.1，脚本在 `server/migrations/`（`0001` 为 `login_token.expires_at` 索引，`0002` 为 `account.must_change_password` 列，`0003` 为 `message.feedback` 列，`0004` 为 `attachment` 与 `attachment_chunk` 两张对话附件表）。表结构改动统一新增迁移脚本，规范见 [server/AGENTS.md](../server/AGENTS.md)「迁移」一节。
 - 配置校验：Pydantic 2.14.1，`pydantic-settings` 2.16.1。
-- 密码与图像处理：`argon2-cffi` 25.1.0（Argon2id 密码哈希）；`pillow` 13.0.0 与 `pillow-heif` 1.8.1（头像方向纠正、居中裁剪缩放为 256×256 PNG，并支持 iPhone 默认的 HEIC 格式）。
+- 密码与图像处理：`argon2-cffi` 25.1.0（Argon2id 密码哈希）；`pillow` 13.0.0 与 `pillow-heif` 1.8.1（头像方向纠正、居中裁剪缩放为 256×256 PNG，以及对话附件图片校验、HEIC/HEIF 自动转码与 320px WebP 缩略图生成）。
 - 进行中回答缓存与限流：Redis 服务器 8.10.2（Homebrew），Python 客户端 `redis` 8.1.0（使用 `redis.asyncio`）。
 - 代码检查与类型检查：`ruff` 0.17.2；`basedpyright` 1.40.2（`standard` 档，配置在 `server/pyproject.toml` 的 `[tool.basedpyright]` 节）。
 - 格式化：`ruff format`（配置在 `server/pyproject.toml` 的 `[tool.ruff.format]`）。`uv run ruff format .` 修改代码格式，`uv run ruff format --check .` 仅检查格式不修改文件。在仓库根目录执行 `bash scripts/check-server.sh` 会依次运行 `ruff check`、`ruff format --check` 和 `basedpyright`。
@@ -96,7 +96,7 @@ uv run alembic upgrade head
 
 - FastGPT 连接：`FASTGPT_BASE_URL`（访问地址，以 `/api` 结尾）、`FASTGPT_API_KEY`、`FASTGPT_APP_ID`，以及 `FASTGPT_READ_TIMEOUT_SECONDS`（等待上游首个字节和两次数据块之间的读超时，默认 30 秒）。
 - PostgreSQL 连接：`DATABASE_HOST`、`DATABASE_PORT`、`DATABASE_NAME`、`DATABASE_USER`、`DATABASE_PASSWORD`。
-- Redis 连接：`REDIS_HOST`、`REDIS_PORT`、`REDIS_KEY_TTL_SECONDS`（进行中轮次键的过期秒数，默认 600）、`REDIS_USER`、`REDIS_PASSWORD`。
+- Redis 连接：`REDIS_HOST`、`REDIS_PORT`、`REDIS_KEY_TTL_SECONDS`（进行中轮次键的过期秒数，必填，`.env.example` 中示例值为 600）、`REDIS_USER`、`REDIS_PASSWORD`。
 - 调试开关：`DEBUG`（设为 `1` 开启调试日志和全文日志；`0` 或其他值为关闭，关闭时若 FastGPT 三项配置为空则拒绝启动）。
 - 登录人机验证：`TURNSTILE_SECRET`（Cloudflare Turnstile 的服务端密钥）和 `TURNSTILE_HOSTNAMES`（允许通过校验的前端主机名列表，逗号分隔；本地开发填 `localhost`，正式部署填真实域名且不要保留 `localhost` 或 `127.0.0.1`）。
 

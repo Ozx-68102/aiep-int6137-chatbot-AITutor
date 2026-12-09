@@ -42,7 +42,7 @@ turn_summary turn_id=… chat_id=… account_id=… outcome=… duration_ms=… 
 
 ## debug 开关与全文日志
 
-默认 `INFO` 级别下，日志只记录请求和响应的元数据，例如 `对话请求 chat_id=… turn_id=… retry_of=… message_len=…`、`FastGPT 请求 chat_id=… turn_id=… message_len=…`、上游 HTTP 状态码以及每轮的 `turn_summary`。
+默认 `INFO` 级别下，日志只记录请求和响应的元数据，例如 `对话请求 chat_id=… turn_id=… retry_of=… message_len=… attachments=…`、`FastGPT 请求 chat_id=… turn_id=… message_len=… attachments=…`、上游 HTTP 状态码以及每轮的 `turn_summary`。
 
 只有把 `.env` 中的 `DEBUG` 设为 `1`（`settings.debug == 1` 时将 `server` 日志级别切换为 `DEBUG`，见 [server/src/server/core/config.py](../server/src/server/core/config.py)），才会输出以下全文日志：
 
@@ -70,7 +70,7 @@ uv run python -m server.chat.dump <session_id> [turn_id]
 ```
 
 - `session_id` 为会话 id（即对话请求中的 `chat_id`）；`turn_id` 为可选参数，传入后会在 `message` 表输出列表中以 `>>` 标记属于该轮的记录行，若表中未找到该轮记录（例如数据库写入失败或已被重试删除）也会输出提示。
-- 脚本对照输出两部分数据：Redis 当前保存的进行中回复缓存（状态、轮次编号、提问字数、已生成字数及首尾各 40 字预览），以及数据库 `message` 表按 `seq` 排序的逐行记录（角色、`turn_id`、状态、字数）。
+- 脚本对照输出两部分数据：Redis 当前保存的进行中回复缓存（状态、轮次编号、提问字数、已生成字数及首尾各 40 字预览），以及数据库 `message` 表按 `seq` 排序的逐行记录（`seq`、角色、`turn_id`、状态、字数和附件数量）。
 - 该脚本只读取数据，不会修改 Redis 或 PostgreSQL 中的任何状态；运行前需确保本机 PostgreSQL 和 Redis 正在运行。
 
 ## 按轮次编号检索单轮日志

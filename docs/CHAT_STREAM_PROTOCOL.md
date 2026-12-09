@@ -10,7 +10,7 @@
 
 | 页面收到的内容 | 含义 |
 |---|---|
-| `data: {"choices":[{"delta":{"content":"…"}}]}` | 内容帧：一段回答正文，取 `choices[0].delta.content`（后端 `_chunk`，前端 `contentFromPayload`） |
+| `data: {"choices":[{"delta":{"content":"…"}}]}` | 内容帧：一段回答正文，取 `choices[0].delta.content`（后端 `chunk`，前端 `contentFromPayload`） |
 | `event: progress` + `data: {"name","status"}` | 进度帧：上游工作流节点状态，原样转发；不计入回答正文，也不参与结局判定 |
 | `event: done` + `data: {turn_id, status, reason, bytes_sent}` | 结局帧：明确告知本轮结局，前端收到后直接按该结局更新界面 |
 | `data: [DONE]` | 流正常结束标志，仅在正常完成路径的 `done` 帧之后发送；失败或已停止路径不发送此帧 |
@@ -102,17 +102,17 @@
 
 失败轮次的重试、已停止轮次的重试以及最后一轮提问的编辑重发，在协议层共用同一个入口：`POST /api/chat` 传入可选字段 `retryOf`（被替换的旧轮次编号），同时用新生成的 `turnId` 开启新一轮。后端不限制旧轮次原先是失败、已停止还是已完成。前端界面层的按钮与回滚逻辑见 [MESSAGE_ACTIONS.md](MESSAGE_ACTIONS.md)。
 
-后端在启动新一轮前调用 `_clear_failed_turn` 同时清理本地和上游的旧轮记录：
+后端在启动新一轮前先处理附件绑定，再调用 `_clear_failed_turn` 清理本地和上游的旧轮记录：
 
-- 本地删除 `message` 表中属于 `retryOf` 的提问与回答两行；对于关联在 `retryOf` 上的附件，保留在本次 `attachmentIds` 中的附件连同编辑时新上传的附件统一迁移绑定至新 `turnId` 并更新顺序，原本属于 `retryOf` 但未包含在本次 `attachmentIds` 中的附件（即用户在编辑时移除的旧附件）则从 `attachment` 表删除并级联清理其二进制分块。
-- 上游侧调用一次 `DELETE core/chat/record/delete`，请求体传入 `contentIds: [retryOf]`。FastGPT v4.17.4 在工作流启动前即已预先创建该轮的提问和回答两条记录，两条记录的 `dataId` 均等于传入的 `responseChatItemId`（即本轮编号）。因此按该编号执行一次删除，即可完整清理已完成、中途停止或报错仅留空回答的轮次记录，且不影响其他轮次。若该编号在上游不存在，接口同样返回成功。
+- 附件由 `attachment_store.commit_turn_attachments` 在抢占轮次后、调用 `_clear_failed_turn` 之前统一处理：保留在本次 `attachmentIds` 中的旧附件连同编辑时新上传的附件迁移绑定至新 `turnId` 并更新顺序；属于 `retryOf` 但未包含在本次 `attachmentIds` 中的旧附件（用户在编辑时移除的附件）从 `attachment` 表删除并级联清理其二进制分块。
+- `_clear_failed_turn` 本地删除 `message` 表中属于 `retryOf` 的提问与回答两行，随后在上游侧调用一次 `DELETE core/chat/record/delete`，请求体传入 `contentIds: [retryOf]`。FastGPT v4.17.4 在工作流启动前即已预先创建该轮的提问和回答两条记录，两条记录的 `dataId` 均等于传入的 `responseChatItemId`（即本轮编号）。因此按该编号执行一次删除，即可完整清理已完成、中途停止或报错仅留空回答的轮次记录，且不影响其他轮次。若该编号在上游不存在，接口同样返回成功。
 - 上游删除失败时仅记录一行警告日志，新一轮请求继续执行；删除成功后同步清除本地有效期 5 秒的上游历史缓存。
 
 流意外断开时前端 `streamReply` 仅在向 `/partial` 探测明确收到 404（服务端确认该轮未在运行）或请求未送达服务端（`not-started`）时，才用同一个 `turnId` 自动重发一次（后端幂等保证已结束的轮次只会返回空流）；若 `/partial` 返回 200（仍在运行）或网络错误（状态未知），一律不自动重发，避免重复生成。
 
 ## 刷新续传与断流恢复
 
-回答生成期间，后端每收到一块正文就追加写入 Redis 的 `:text` 键。`GET /api/sessions/{id}/messages` 返回完整会话消息时，由 `history.merge_current_turn` 把数据库 `message` 表与 Redis 当前轮次按 `turn_id` 合并：表中已结束的轮次直接使用表内数据；表中状态仍为 `streaming` 且与 Redis 当前 `turn_id` 一致时，合并填入 Redis 进行中回复缓存内已生成的部分正文；表中状态为 `streaming` 但 Redis 已无该轮数据时，返回给前端的展示状态标为 `failed`（当表中尚无该轮行时，补提问分支仍比对一次提问文本以避免重复展示同一句提问）。
+回答生成期间，后端每收到一块正文就追加写入 Redis 的 `:text` 键。`GET /api/sessions/{id}/messages` 返回完整会话消息时，由 `history.merge_current_turn` 把数据库 `message` 表与 Redis 当前轮次按 `turn_id` 合并：表中已结束的轮次直接使用表内数据；表中状态仍为 `streaming` 且与 Redis 当前 `turn_id` 一致时，合并填入 Redis 进行中回复缓存内已生成的部分正文；表中状态为 `streaming` 但 Redis 已无该轮数据时，返回给前端的展示状态标为 `failed`（当表中尚无该轮行时，补提问分支按 `turn_id` 判断最后一条用户消息是否已存在，避免重复展示同一轮提问，同时兼容仅有附件、无提问文字的情况）。
 
 `GET /api/sessions/{id}/partial`（`read_session_partial`）用于查询当前会话是否存在正在生成的轮次：
 
@@ -128,7 +128,7 @@
 
 - 模型推理时的上下文仍由 FastGPT 按 `chatId` 自行截取最近 6 轮；前端页面渲染的消息列表直接查询本地 `message` 表（本机 PostgreSQL 单次查询实测中位耗时 0.30 毫秒）。即使上游历史被清空或上游暂时故障，用户仍能查看以往对话。若本地数据库自身不可用，接口直接返回 503，不把数据库故障伪装成空会话。
 - 数据库写入不放在流式转发循环内：一轮开始时在一个事务里插入提问和空回答两行（`begin_round`，初始状态 `streaming`）；流式传输期间仅写入 Redis；一轮结束时由独立后台任务 `settle_round` 在一个事务里把最终文本和结局状态写回这两行（`finish_round`），不受流任务取消的影响。
-- 在引入 `message` 表之前创建的旧会话，首次被打开时由 `history.backfill_session` 从上游拉取一次历史并写入本地表，后续读取均直接访问本地表；也可在 `server/` 下手动运行 `uv run python -m server.chat.backfill` 批量补录从未重新打开过的旧会话。回填的旧消息没有 `turn_id`，前端在续传定位和隐藏点赞点踩按钮时均已做兼容处理。
+- 在引入 `message` 表之前创建的旧会话，首次被打开时由 `history.backfill_session` 从上游拉取一次历史并写入本地表，后续读取均直接访问本地表；也可在 `server/` 下手动运行 `uv run python -m server.chat.backfill` 批量补录从未重新打开过的旧会话。回填写入 `message` 表的旧消息都会带有非空 `turn_id`（上游记录没有合法 UUID 时会本地生成随机 UUID）；前端在续传定位和隐藏点赞点踩按钮处仍保留了对 `turnId` 为空的兼容处理。
 
 ## 异常中断遗留的 streaming 行处理
 
@@ -137,7 +137,7 @@
 - 查询消息列表时（`history.merge_current_turn`），若表中某行状态为 `streaming`，但 Redis 中无对应的进行中轮次，接口在返回给前端的数据中将其标记为 `failed`，前端随即显示「消息生成失败」与重试按钮，避免界面持续停留在等待思考气泡状态。
 - 服务启动时（`lifespan.py`），在单进程部署前提下不存在正在运行的轮次。启动流程会执行 `chat.messages.fail_stuck_rounds` 将表中残留的所有 `streaming` 行批量更新为 `failed`，同时调用 `reply_store.clear_leftover_round_keys`（扫描 `h2botapp-chat:` 下 `:status`、`:text`、`:turn`、`:stop` 四类键并删除，清理失败时仅记录警告日志且不阻塞启动），避免进程重启后 600 秒内 `/partial` 仍误报 200。
 
-`:status`、`:turn`、`:text` 三个 Redis 键的过期时间均为 `REDIS_KEY_TTL_SECONDS`（默认 600 秒），每次追加正文块（`append_chunk`）和结束标记（`mark_finished`）时都会刷新 TTL；`:stop` 键固定 60 秒过期。上游实测最长单轮静默约 23 秒，远小于 600 秒；极端情况下若一轮静默超过 600 秒导致 Redis 键提前过期，并发限制和同编号幂等会失效，同编号重发将走 `begin_round` 清理旧行后重新生成。
+`:status`、`:turn`、`:text` 三个 Redis 键的过期时间均取自必填环境变量 `REDIS_KEY_TTL_SECONDS`（`.env.example` 中示例值为 600 秒），每次追加正文块（`append_chunk`）和结束标记（`mark_finished`）时都会刷新 TTL；`:stop` 键固定 60 秒过期。上游实测最长单轮静默约 23 秒，远小于 600 秒；极端情况下若一轮静默超过 600 秒导致 Redis 键提前过期，并发限制和同编号幂等会失效，同编号重发将走 `begin_round` 清理旧行后重新生成。
 
 ## 状态词表
 
