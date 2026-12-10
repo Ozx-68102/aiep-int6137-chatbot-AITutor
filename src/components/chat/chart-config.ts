@@ -23,12 +23,12 @@ const MAX_NODES = 20000;
 const ALLOWED_SERIES_TYPES = new Set(['scatter', 'bar', 'line', 'pie']);
 
 /**
- * 禁用的配置字段集合：此类字段在 ECharts 中可能被解析为内联样式/HTML、自定义渲染逻辑、函数回调或外部链接。
- * 只要命中任一禁用字段即整份拒绝渲染，避免静默裁剪字段导致渲染结果偏离原始数据语义。
+ * 全局禁用的配置字段：这些字段在 ECharts 中用于传入函数回调（如 valueFormatter、renderItem）、
+ * 内联样式、富文本、自定义图形或外部链接。命中任一字段即整份拒绝渲染，不做静默删改。
  *
- * 注：`formatter` 按所在位置区分校验——SVG 渲染器下画布内的标签 `formatter`（如坐标轴、数据标签、`markLine` 标签）
- * 仅生成 SVG `<text>` 纯文本节点，允许使用字符串；唯独 `tooltip` 子树下的 `formatter` 与 `content` 在默认 HTML 渲染模式下
- * 会直接写入悬浮框 DOM 的 `innerHTML`，在下方 `scan` 中单独拦截。`valueFormatter` 在 ECharts 中仅接受函数，保留在全局禁用集合中。
+ * formatter 按位置区分：SVG 渲染器下坐标轴、数据与标线等画布内标签只生成 SVG <text> 文本节点，
+ * 允许使用字符串；tooltip 下的 formatter 与 content 在默认 HTML 模式下会直接写入悬浮框 DOM 的
+ * innerHTML，由 FORBIDDEN_TOOLTIP_KEYS 单独拦截。
  */
 const FORBIDDEN_KEYS = new Set([
   'valueFormatter',
@@ -42,7 +42,7 @@ const FORBIDDEN_KEYS = new Set([
   'toolbox',
 ]);
 
-/** `tooltip` 子树下额外禁用的字段集合，阻断 `TooltipHTMLContent` 的 `innerHTML` 注入路径。 */
+/** tooltip 下的禁用字段：默认 HTML 渲染模式下这些字段会直接写入悬浮框的 innerHTML。 */
 const FORBIDDEN_TOOLTIP_KEYS = new Set(['formatter', 'content']);
 
 /** 拦截以 `image://` 或 `path://` 开头的字符串值，禁止加载外部图片或解析自定义矢量路径。 */
