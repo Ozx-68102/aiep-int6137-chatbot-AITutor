@@ -23,11 +23,14 @@ const MAX_NODES = 20000;
 const ALLOWED_SERIES_TYPES = new Set(['scatter', 'bar', 'line', 'pie']);
 
 /**
- * 禁用的配置字段集合：此类字段在 ECharts 中可能被解析为模板字符串、内联样式/HTML、自定义渲染逻辑或外部链接。
+ * 禁用的配置字段集合：此类字段在 ECharts 中可能被解析为内联样式/HTML、自定义渲染逻辑、函数回调或外部链接。
  * 只要命中任一禁用字段即整份拒绝渲染，避免静默裁剪字段导致渲染结果偏离原始数据语义。
+ *
+ * 注：`formatter` 按所在位置区分校验——SVG 渲染器下画布内的标签 `formatter`（如坐标轴、数据标签、`markLine` 标签）
+ * 仅生成 SVG `<text>` 纯文本节点，允许使用字符串；唯独 `tooltip` 子树下的 `formatter` 与 `content` 在默认 HTML 渲染模式下
+ * 会直接写入悬浮框 DOM 的 `innerHTML`，在下方 `scan` 中单独拦截。`valueFormatter` 在 ECharts 中仅接受函数，保留在全局禁用集合中。
  */
 const FORBIDDEN_KEYS = new Set([
-  'formatter',
   'valueFormatter',
   'extraCssText',
   'renderItem',
@@ -38,6 +41,9 @@ const FORBIDDEN_KEYS = new Set([
   'graphic',
   'toolbox',
 ]);
+
+/** `tooltip` 子树下额外禁用的字段集合，阻断 `TooltipHTMLContent` 的 `innerHTML` 注入路径。 */
+const FORBIDDEN_TOOLTIP_KEYS = new Set(['formatter', 'content']);
 
 /** 拦截以 `image://` 或 `path://` 开头的字符串值，禁止加载外部图片或解析自定义矢量路径。 */
 const FORBIDDEN_STRING = /^(?:image|path):\/\//i;
@@ -56,13 +62,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** 深度优先遍历配置树，检查禁用字段、外部资源协议、嵌套深度及节点总数；违规时返回原因说明，合规返回 null。 */
 function scan(root: Json): string | null {
   let nodes = 0;
-  const stack: Array<{value: Json; depth: number}> = [{value: root, depth: 0}];
+  const stack: Array<{value: Json; depth: number; inTooltip: boolean}> = [
+    {value: root, depth: 0, inTooltip: false},
+  ];
   while (stack.length > 0) {
     const item = stack.pop();
     if (item === undefined) {
       break;
     }
-    const {value, depth} = item;
+    const {value, depth, inTooltip} = item;
     if (typeof value === 'string') {
       if (FORBIDDEN_STRING.test(value)) {
         return '配置包含外部资源引用（image:// 或 path://）';
@@ -81,7 +89,7 @@ function scan(root: Json): string | null {
     }
     if (Array.isArray(value)) {
       for (const child of value) {
-        stack.push({value: child, depth: depth + 1});
+        stack.push({value: child, depth: depth + 1, inTooltip});
       }
       continue;
     }
@@ -89,7 +97,13 @@ function scan(root: Json): string | null {
       if (FORBIDDEN_KEYS.has(key)) {
         return `配置包含禁用字段：${key}`;
       }
-      stack.push({value: child, depth: depth + 1});
+      if (inTooltip && FORBIDDEN_TOOLTIP_KEYS.has(key)) {
+        return `tooltip 配置包含禁用字段：${key}`;
+      }
+      if (key === 'formatter' && typeof child !== 'string') {
+        return 'formatter 字段不是字符串';
+      }
+      stack.push({value: child, depth: depth + 1, inTooltip: inTooltip || key === 'tooltip'});
     }
   }
   return null;

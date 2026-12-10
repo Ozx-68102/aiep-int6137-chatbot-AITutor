@@ -46,8 +46,8 @@ SSE 帧协议与后端轮次状态见 [CHAT_STREAM_PROTOCOL.md](CHAT_STREAM_PROT
 上游还会通过 ` ```echarts ` 围栏代码块输出分步交互图表配置（JSON 格式，例如长方形面积网格演示）。前端按与内嵌图片一致的时机渲染（[chart-config.ts](../src/components/chat/chart-config.ts)、[chart-marks.ts](../src/components/chat/chart-marks.ts)、[EChartView.tsx](../src/components/chat/EChartView.tsx)、[message-body.ts](../src/components/chat/message-body.ts)）：
 
 - Markdown 解析器找出语言标记为 `echarts` 的围栏代码块（缩进代码块和其他语言的围栏不受影响），整段替换为块级占位标记，使 JSON 原文不进入打字机播放文本。正文全部播放完毕后图表才在原位置挂载；历史消息、刷新恢复或开启减弱动态效果时直接显示图表。
-- 围栏内容按不可信输入严格校验：必须是合法 JSON，且长度不超过 64 KB（65536 个字符）、嵌套不超过 12 层、总节点数不超过 2 万。一旦出现 `formatter`、`rich`、`graphic`、`toolbox` 等支持模板或富文本执行的字段，或包含 `image://`、`path://` 开头的字符串，整份配置直接拒绝渲染（不做局部静默删改，以免渲染出的图形偏离教学原意）；系列类型只允许 `scatter`、`bar`、`line`、`pie` 四种。
-- `echarts` 通过动态 `import()` 拆分为独立分块（约 590 KB，压缩后约 200 KB），仅在页面首次需要渲染图表时按需下载，纯文字对话不加载该分块。仅注册上述四种图表及 `grid`、`timeline`、`title`、`tooltip`、`legend`、`aria` 组件，固定使用 SVG 渲染器。
+- 围栏内容按不可信输入严格校验：必须是合法 JSON，且长度不超过 64 KB（65536 个字符）、嵌套不超过 12 层、总节点数不超过 2 万。画布内的标签 `formatter`（如坐标轴、数据标签、`markLine` 标签，在 SVG 渲染器下仅生成纯文本节点）允许使用字符串；一旦在 `tooltip` 子树下出现 `formatter` 或 `content`（默认 HTML 模式下会写入悬浮框 `innerHTML`），或出现 `valueFormatter`、`extraCssText`、`rich`、`graphic`、`toolbox` 等高风险与不支持字段，或包含 `image://`、`path://` 开头的字符串，整份配置直接拒绝渲染（不做局部静默删改，以免渲染出的图形偏离教学原意）；系列类型只允许 `scatter`、`bar`、`line`、`pie` 四种。
+- `echarts` 通过动态 `import()` 拆分为独立分块（约 605 KB，压缩后约 205 KB），仅在页面首次需要渲染图表时按需下载，纯文字对话不加载该分块。仅注册上述四种图表及 `grid`、`timeline`、`title`、`tooltip`、`legend`、`markLine`、`aria` 组件，固定使用 SVG 渲染器。
 - 校验未通过、分块加载失败或 ECharts 初始化报错时，气泡内仅显示一行三语本地化的灰字「图表无法显示」，不在页面上展示 JSON 源码。具体拒绝原因带 `[frontend]` 前缀输出到浏览器控制台（每条消息的同一原因仅输出一次，只记录原因说明，超长时附带字符数，不含配置原文），由 [chart-debug.ts](../src/components/chat/chart-debug.ts) 中的编译期常量 `CHART_DEBUG` 控制使用 `console.error`（为真时）还是 `console.warn`（为假时）；前端没有直接向服务端 `logs/` 写入文件的通道，代码中仅保留了 TODO，暂不为此单独新增后端日志接口。
 - 图表外包一层白底卡片（`bg-base-100`、`base-300` 细边框、`0.75rem` 圆角、`0.5rem` 内边距），与灰底助手气泡区分开，标题由配置自身的 `title` 绘制。容器最大宽度 `28rem`、宽高比 4:3，通过 `ResizeObserver` 随气泡宽度变化自动缩放，首次绘制完成后调用 `onReveal` 保持贴底跟随。读屏标签优先取配置中的 `aria.label.description`，未提供时回退为「图表」。
 
